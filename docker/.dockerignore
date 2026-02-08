@@ -1,0 +1,43 @@
+# Ignore everything by default
+*
+
+# Allow only specific files
+!.dockerignore
+!Dockerfile
+!docker-compose.yml
+!config/
+!config/bash/
+!config/bash/.bashrc
+!config/jj/
+!config/jj/config.toml
+!config/git/
+!config/git/gitconfig
+!scripts/
+!scripts/entrypoint.sh
+!workspace/
+!test-environment.sh
+!.gitignore
+
+# Ignore sensitive pi config files
+config/pi/agent/auth.json
+config/pi/agent/sessions/
+config/pi/agent/settings.json
+
+# Ignore node_modules and other build artifacts
+**/node_modules
+**/dist
+**/build
+**/.git
+**/.DS_Store
+**/.env
+
+# Ignore cache and temporary files
+**/cache
+**/tmp
+**/.cache
+
+# Ignore IDE files
+.vscode/
+.idea/
+*.swp
+*.swo

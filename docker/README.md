@@ -1,6 +1,6 @@
-# Pi Mono Docker Workspace
+# Pi Docker Agent Base Image
 
-This repository contains a Docker-based sandboxed workspace environment for running pi-mono agents.
+This directory contains the Docker-based sandboxed workspace environment for running pi-coding-agent containers.
 
 ## Features
 
@@ -8,37 +8,52 @@ This repository contains a Docker-based sandboxed workspace environment for runn
 - **Multi-package manager support**: Linuxbrew, Nix, Flatpak, Snap, and AppImageLauncher
 - **Modern version management**: mise for shell-based tool management
 - **Node.js, uv, and jj** installed via mise
-- **pi-mono** installed globally
+- **pi-coding-agent** installed globally
 - **Shared workspace** between host and container via bind mount
-- **Pre-configured credentials** support for pi and future AWS integration
+- **Pre-configured credentials** support for pi
 
 ## Quick Start
 
-1. Build the image:
-   ```bash
-   docker-compose build
-   ```
+From the repo root, use the justfile commands:
 
-2. Start the container:
-   ```bash
-   docker-compose up -d
-   ```
+```bash
+# Build the image
+just docker-build
 
-3. Access the container:
-   ```bash
-   docker-compose exec pi-workspace bash
-   ```
+# Start the container
+just docker-start
+
+# Access the container
+just docker-shell
+
+# Stop the container
+just docker-stop
+
+# View logs
+just docker-logs
+
+# Run environment tests
+just docker-test
+
+# Clean up Docker resources
+just docker-clean
+```
 
 ## Directory Structure
 
 ```
-.
+docker/
 ├── Dockerfile              # Container definition
 ├── docker-compose.yml      # Container orchestration
 ├── .dockerignore          # Build optimization
-├── workspace/             # Shared workspace (bind mounted)
-├── pi-config/             # pi configuration (read-only)
-└── pi-credentials/        # pi credentials (read-only)
+├── config/                # Configuration files
+│   ├── bash/.bashrc      # Shell configuration
+│   ├── git/gitconfig     # Git configuration
+│   ├── jj/config.toml    # Jujutsu VCS configuration
+│   └── pi/agent/         # pi agent configuration
+├── scripts/
+│   └── entrypoint.sh     # Container entrypoint
+└── workspace/            # Shared workspace (bind mounted)
 ```
 
 ## Usage Notes
@@ -47,8 +62,8 @@ This repository contains a Docker-based sandboxed workspace environment for runn
 - All package managers are pre-configured and ready to use
 - `mise` is the preferred tool manager - use `mise exec --` to run tools
 - Workspace directory is shared with host for easy file access
-- Credentials directories are mounted read-only for security
+- pi config directory is mounted at `/home/pi/.config/pi/agent/`
 
-## Adding AWS Credentials
+## pi-coding-agent
 
-When ready to add AWS credentials, place them in the `pi-credentials/` directory. The container will mount them automatically at `/home/pi/.pi/`.
+The pi-coding-agent is installed globally via npm and available as the `pi` command inside the container.
