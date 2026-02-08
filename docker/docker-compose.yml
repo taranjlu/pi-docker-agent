@@ -1,0 +1,26 @@
+services:
+  pi-agent:
+    image: pi-agent-base
+    container_name: pi-agent
+    stdin_open: true
+    tty: true
+    volumes:
+      - ./workspace:/home/pi/workspace:rw
+      - ./config/pi/agent:/home/pi/.config/pi/agent:rw
+    environment:
+      - TZ=America/Los_Angeles
+    working_dir: /home/pi
+    privileged: true
+    security_opt:
+      - apparmor:unconfined
+    cap_add:
+      - SYS_ADMIN
+    devices:
+      - /dev/fuse
+    entrypoint: /usr/local/bin/entrypoint.sh
+    command: /bin/bash
+
+volumes:
+  workspace:
+  pi-config:
+  pi-credentials:

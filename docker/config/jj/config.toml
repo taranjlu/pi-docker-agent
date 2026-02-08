@@ -1,0 +1,11 @@
+[user]
+name = "pi-agent"
+email = "agent.taran.lu@gmail.com"
+
+[ui]
+# Use git-compatible diff format
+default-description = ""
+
+[git]
+# Push to the current branch by default
+push-branch-prefix = "push-"
