@@ -5,10 +5,21 @@ services:
     stdin_open: true
     tty: true
     volumes:
+      # Main workspace mount
       - ${PDA_REPO_PATH:-./workspace}:/workspace:rw
-      - ${PDA_REPO_PATH:-./workspace}/.pi-sessions:/home/pi/.config/pi/agent:rw
+      # Persist sessions across container recreation
+      - ${PDA_REPO_PATH:-./workspace}/.pi-sessions/sessions:/home/pi/.config/pi/agent/sessions:rw
+      # Persist settings across container recreation
+      - ${PDA_REPO_PATH:-./workspace}/.pi-sessions/settings.json:/home/pi/.config/pi/agent/settings.json:rw
+      # Mount agent config (keybindings, system prompts)
+      - ${PDA_CONFIG_PATH:-./config/pi/agent}:/home/pi/.config/pi/agent/config:ro
     environment:
       - TZ=America/Los_Angeles
+      # API keys for model access - passed through from host env
+      - OPENROUTER_API_KEY=${OPENROUTER_API_KEY:-}
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
     working_dir: /workspace
     privileged: true
     security_opt:

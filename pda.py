@@ -40,6 +40,63 @@ def _get_docker_client() -> DockerClient:
         sys.exit(1)
 
 
+def _get_host_agent_config_path() -> Path | None:
+    """Get the host's pi agent config directory.
+
+    Returns:
+        Path to host's agent config, or None if not found.
+    """
+    # Check XDG config home first, then fallback to ~/.config
+    xdg_config = os.environ.get("XDG_CONFIG_HOME")
+    if xdg_config:
+        config_path = Path(xdg_config) / "pi" / "agent"
+    else:
+        config_path = Path.home() / ".config" / "pi" / "agent"
+
+    if config_path.exists():
+        return config_path
+    return None
+
+
+def _load_auth_env_vars() -> dict[str, str]:
+    """Load auth from host's auth.json if available.
+
+    Returns:
+        Dict of env var names to values for API keys.
+    """
+    auth_vars = {}
+
+    # First check if env vars are already set
+    for key in ["OPENROUTER_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY"]:
+        if value := os.environ.get(key):
+            auth_vars[key] = value
+
+    # Try to load from auth.json if not already in env
+    if not auth_vars:
+        config_path = _get_host_agent_config_path()
+        if config_path:
+            auth_file = config_path / "auth.json"
+            if auth_file.exists():
+                try:
+                    import json
+                    with open(auth_file) as f:
+                        auth_data = json.load(f)
+
+                    # Map common auth.json fields to env vars
+                    if "openrouter" in auth_data:
+                        auth_vars["OPENROUTER_API_KEY"] = auth_data["openrouter"]
+                    if "openai" in auth_data:
+                        auth_vars["OPENAI_API_KEY"] = auth_data["openai"]
+                    if "anthropic" in auth_data:
+                        auth_vars["ANTHROPIC_API_KEY"] = auth_data["anthropic"]
+                    if "gemini" in auth_data:
+                        auth_vars["GEMINI_API_KEY"] = auth_data["gemini"]
+                except Exception:
+                    pass
+
+    return auth_vars
+
+
 def _get_repo_info() -> tuple[str, Path]:
     """Get repository name and root path.
 
@@ -232,9 +289,19 @@ def connect() -> None:
         workspace_dir = repo_root / "workspaces" / "agent"
         workspace_dir.mkdir(parents=True, exist_ok=True)
 
-        # Create sessions directory for persistence
-        sessions_dir = repo_root / ".pi-sessions"
+        # Create sessions directory structure for persistence
+        # This allows sessions to survive container deletion/recreation
+        sessions_dir = repo_root / ".pi-sessions" / "sessions"
         sessions_dir.mkdir(parents=True, exist_ok=True)
+
+        # Create empty settings.json if it doesn't exist (for settings persistence)
+        settings_file = repo_root / ".pi-sessions" / "settings.json"
+        if not settings_file.exists():
+            settings_file.write_text("{}")
+
+        # Find agent config path
+        pda_config_path = Path(__file__).parent / "docker" / "config" / "pi" / "agent"
+        host_agent_config = _get_host_agent_config_path()
 
         # Run docker compose
         compose_file = Path(__file__).parent / "docker" / "docker-compose.yml"
@@ -246,6 +313,18 @@ def connect() -> None:
         env["PDA_REPO_PATH"] = str(repo_root)
         env["PDA_CONTAINER_NAME"] = container_name
         env["PDA_WORKSPACE_PATH"] = str(workspace_dir)
+        env["PDA_CONFIG_PATH"] = str(host_agent_config) if host_agent_config else str(pda_config_path)
+
+        # Load auth from host and pass to container
+        auth_vars = _load_auth_env_vars()
+        for key, value in auth_vars.items():
+            env[key] = value
+
+        # Warn if no auth available
+        if not auth_vars:
+            console.print("[yellow]Warning:[/] No API keys found in environment or auth.json")
+            console.print("[dim]Set OPENROUTER_API_KEY, OPENAI_API_KEY, ANTHROPIC_API_KEY, or GEMINI_API_KEY[/]")
+            console.print("[dim]Or create ~/.config/pi/agent/auth.json with your API keys[/]")
 
         result = subprocess.run(
             ["docker", "compose", "-f", str(compose_file), "-p", container_name, "up", "-d", "--no-build"],
@@ -325,8 +404,8 @@ def cleanup() -> None:
 
     console.print()
     console.print("[dim]Note: Workspace and session data are preserved[/]")
-    console.print(f"[dim]Workspace:[/] {repo_root / 'workspaces' / 'agent'}")
-    console.print(f"[dim]Sessions:[/] {repo_root / '.pi-sessions'}")
+    console.print(f"[dim]Agent workspace:[/] {repo_root / 'workspaces' / 'agent'}")
+    console.print(f"[dim]Agent sessions:[/] {repo_root / '.pi-sessions' / 'sessions'}")
 
 
 if __name__ == "__main__":
