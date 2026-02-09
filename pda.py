@@ -97,6 +97,35 @@ def _load_auth_env_vars() -> dict[str, str]:
     return auth_vars
 
 
+def _ensure_pi_sessions_ignored(repo_root: Path) -> None:
+    """Ensure .pi-sessions/ is in .gitignore to prevent tracking agent files.
+
+    Args:
+        repo_root: Path to the repository root.
+    """
+    gitignore = repo_root / ".gitignore"
+    ignore_pattern = ".pi-sessions/"
+
+    # Check if already ignored
+    if gitignore.exists():
+        content = gitignore.read_text()
+        if ignore_pattern in content:
+            return  # Already ignored
+
+    # Not ignored - warn user and offer to add it
+    console.print()
+    console.print(f"[yellow]Warning:[/] {ignore_pattern} is not in .gitignore")
+    console.print("[dim]Agent sessions will be tracked by git/jj otherwise.[/]")
+
+    # Try to add it automatically
+    try:
+        with open(gitignore, "a") as f:
+            f.write(f"\n# Pi agent sessions\n{ignore_pattern}\n")
+        console.print(f"[green]✓ Added {ignore_pattern} to .gitignore[/]")
+    except Exception:
+        console.print(f"[yellow]Please add '{ignore_pattern}' to your .gitignore manually[/]")
+
+
 def _get_repo_info() -> tuple[str, Path]:
     """Get repository name and root path.
 
@@ -253,6 +282,9 @@ def connect() -> None:
 
     if workspace_name != expected_workspace:
         console.print(f"[yellow]Warning:[/] Workspace is '{workspace_name}', expected '{expected_workspace}'")
+
+    # Ensure .pi-sessions is gitignored
+    _ensure_pi_sessions_ignored(repo_root)
 
     # Get Docker client
     client = _get_docker_client()
