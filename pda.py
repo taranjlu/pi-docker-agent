@@ -28,7 +28,6 @@ console = Console()
 
 # Container configuration
 CONTAINER_PREFIX = "pda-"
-CONTAINER_SUFFIX = "-agent"
 WORKSPACE_MOUNT = "/workspace"
 
 
@@ -52,25 +51,43 @@ def _get_repo_info() -> tuple[str, Path]:
     """
     cwd = Path.cwd()
 
-    # Find git root
+    # First, check if we're in a jj workspace
+    jj_working_copy = cwd / ".jj" / "working_copy"
+    if jj_working_copy.exists():
+        # We're in a jj workspace - find the git repo from the workspace root
+        # Look for .jj/repo file (additional workspace) or .jj/repo/ directory (main repo)
+        jj_repo_link = cwd / ".jj" / "repo"
+        if jj_repo_link.exists() and jj_repo_link.is_file():
+            # Additional workspace - repo link points to main repo
+            repo_root = Path(jj_repo_link.read_text().strip()).parent.parent
+        else:
+            # Main/colocated repo
+            repo_root = cwd
+    else:
+        # Not in a jj workspace, try to find git root
+        repo_root = cwd
+        while repo_root != repo_root.parent:
+            if (repo_root / ".git").exists():
+                break
+            repo_root = repo_root.parent
+        else:
+            console.print("[red]Error:[/] Not in a git repository")
+            sys.exit(1)
+
+    # Verify it's a git repo
     try:
         result = subprocess.run(
-            ["git", "rev-parse", "--show-toplevel"],
+            ["git", "-C", str(repo_root), "rev-parse", "--git-dir"],
             capture_output=True,
             text=True,
             check=True,
         )
-        repo_root = Path(result.stdout.strip())
-    except subprocess.CalledProcessError:
+    except (subprocess.CalledProcessError, FileNotFoundError):
         console.print("[red]Error:[/] Not in a git repository")
-        sys.exit(1)
-    except FileNotFoundError:
-        console.print("[red]Error:[/] git not found in PATH")
         sys.exit(1)
 
     # Check for jj colocation
-    jj_dir = repo_root / ".jj"
-    if not jj_dir.exists():
+    if not (repo_root / ".jj").exists():
         console.print("[red]Error:[/] Repository is not colocated with jj")
         console.print("[dim]Run: jj git init --colocate[/]")
         sys.exit(1)
@@ -81,27 +98,45 @@ def _get_repo_info() -> tuple[str, Path]:
     return repo_name, repo_root
 
 
-def _get_workspace_name(repo_name: str) -> str:
-    """Get the jj workspace name.
+def _get_workspace_name() -> str | None:
+    """Get the jj workspace name from the checkout file.
 
     Returns:
-        Workspace name or empty string if not in a workspace.
+        Workspace name or None if not in a jj workspace.
     """
+    checkout_path = Path(".jj/working_copy/checkout")
+    if not checkout_path.exists():
+        return None
+
     try:
-        result = subprocess.run(
-            ["jj", "workspace", "name"],
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        return result.stdout.strip()
-    except (subprocess.CalledProcessError, FileNotFoundError):
-        return ""
+        with open(checkout_path, "rb") as f:
+            data = f.read()
+
+        # Extract workspace name from end of binary file
+        # Name is stored as printable ASCII at the very end
+        name = ""
+        for i in range(len(data) - 1, -1, -1):
+            b = data[i]
+            if 32 <= b < 127:  # printable ASCII
+                name = chr(b) + name
+            else:
+                break
+
+        return name if name else "default"
+    except Exception:
+        return None
 
 
-def _get_container_name(repo_name: str) -> str:
-    """Generate container name from repo name."""
-    return f"{CONTAINER_PREFIX}{repo_name}{CONTAINER_SUFFIX}"
+def _get_container_name(workspace_name: str) -> str:
+    """Generate container name from workspace name.
+
+    Args:
+        workspace_name: The jj workspace name.
+
+    Returns:
+        Container name with pda- prefix.
+    """
+    return f"{CONTAINER_PREFIX}{workspace_name}"
 
 
 def _container_exists(client: DockerClient, name: str) -> bool:
@@ -150,13 +185,17 @@ def connect() -> None:
     console.print(f"[dim]Repository:[/] {repo_name}")
     console.print(f"[dim]Root:[/] {repo_root}")
 
-    # Check workspace name (optional warning)
-    workspace_name = _get_workspace_name(repo_name)
+    # Check workspace name
+    workspace_name = _get_workspace_name()
     expected_workspace = f"{repo_name}_agent"
-    if workspace_name and workspace_name != expected_workspace:
+
+    if workspace_name is None:
+        console.print("[red]Error:[/] Not in a jj workspace")
+        console.print(f"[dim]Expected workspace name: {expected_workspace}[/]")
+        sys.exit(1)
+
+    if workspace_name != expected_workspace:
         console.print(f"[yellow]Warning:[/] Workspace is '{workspace_name}', expected '{expected_workspace}'")
-    elif workspace_name == expected_workspace:
-        console.print(f"[dim]Workspace:[/] {workspace_name}")
 
     # Get Docker client
     client = _get_docker_client()
@@ -175,7 +214,8 @@ def connect() -> None:
         sys.exit(1)
 
     # Check for container
-    container_name = _get_container_name(repo_name)
+    container_name = _get_container_name(workspace_name)
+    console.print(f"[dim]Workspace:[/] {workspace_name}")
     console.print(f"[dim]Container:[/] {container_name}")
 
     if _container_exists(client, container_name):
@@ -245,9 +285,17 @@ def cleanup() -> None:
     """
     # Get repo info
     repo_name, repo_root = _get_repo_info()
-    container_name = _get_container_name(repo_name)
+
+    # Get workspace name
+    workspace_name = _get_workspace_name()
+    if workspace_name is None:
+        console.print("[red]Error:[/] Not in a jj workspace")
+        sys.exit(1)
+
+    container_name = _get_container_name(workspace_name)
 
     console.print(f"[dim]Repository:[/] {repo_name}")
+    console.print(f"[dim]Workspace:[/] {workspace_name}")
     console.print(f"[dim]Container:[/] {container_name}")
 
     # Get Docker client
