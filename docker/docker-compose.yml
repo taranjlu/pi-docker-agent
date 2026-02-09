@@ -1,15 +1,15 @@
 services:
-  pi-agent:
+  agent:
     image: pi-agent-base
-    container_name: pi-agent
+    container_name: ${PDA_CONTAINER_NAME:-pda-default}
     stdin_open: true
     tty: true
     volumes:
-      - ./workspace:/home/pi/workspace:rw
-      - ./config/pi/agent:/home/pi/.config/pi/agent:rw
+      - ${PDA_REPO_PATH:-./workspace}:/workspace:rw
+      - ${PDA_REPO_PATH:-./workspace}/.pi-sessions:/home/pi/.config/pi/agent:rw
     environment:
       - TZ=America/Los_Angeles
-    working_dir: /home/pi
+    working_dir: /workspace
     privileged: true
     security_opt:
       - apparmor:unconfined
@@ -19,8 +19,3 @@ services:
       - /dev/fuse
     entrypoint: /usr/local/bin/entrypoint.sh
     command: /bin/bash
-
-volumes:
-  workspace:
-  pi-config:
-  pi-credentials:

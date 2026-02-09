@@ -1,59 +1,59 @@
 # pda - Pi Docker Agent
 
-Personal Digital Assistant for managing pi-coding-agent containers.
+Simple container management for pi-coding-agent workspaces.
 
 ## Installation
 
+Symlink the script to your PATH:
+
 ```bash
-cd pi_docker_agent
-uv sync
+ln -s /path/to/this/repo/pda.py ~/.local/bin/pda
 ```
+
+Requires [uv](https://docs.astral.sh/uv/) to run.
 
 ## Usage
 
-### CLI
+### `pda connect`
+
+Connect to a pi-coding-agent container for the current repository:
 
 ```bash
-# Show help
-uv run pda --help
-
-# Spawn a new agent
-uv run pda spawn my-agent --workspace ./workspaces/my-agent
-
-# List agents
-uv run pda list
-
-# Open shell in agent
-uv run pda shell my-agent
-
-# View logs
-uv run pda logs my-agent --follow
-
-# Stop agent
-uv run pda stop my-agent
-
-# Remove agent
-uv run pda rm my-agent --force
+cd /path/to/your/repo
+pda connect
 ```
 
-### TUI
+This will:
+1. Verify you're in a jj-colocated git repository
+2. Check if a container exists for this repo (named `pda-<repo-name>`)
+3. Create and start the container if needed
+4. Exec into an interactive bash shell
+5. Leave the container running when you exit
+
+The repository is bind-mounted at `/workspace` inside the container, and pi sessions are persisted in `.pi-sessions/` in the repo.
+
+### `pda cleanup`
+
+Stop and remove the container:
 
 ```bash
-uv run pda-tui
+pda cleanup
 ```
 
-Key bindings:
-- `q` - Quit
-- `s` - Spawn new agent
-- `Enter` - Open shell
-- `d` - Toggle dark mode
+This stops and removes the Docker container but preserves:
+- Your workspace at `workspaces/agent/`
+- pi sessions at `.pi-sessions/`
 
-## Development
+## Requirements
+
+- Docker running locally
+- jj repository colocated with git (`jj git init --colocate`)
+- uv installed for Python script execution
+
+## Docker Image
+
+The Docker image `pi-agent-base` is defined in the `docker/` directory. Build it with:
 
 ```bash
-# Run tests
-uv run pytest
-
-# Type check
-uv run mypy src/pi_docker_agent
+cd docker && docker build -t pi-agent-base .
 ```
