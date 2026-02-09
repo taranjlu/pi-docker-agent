@@ -28,6 +28,7 @@ console = Console()
 
 # Container configuration
 CONTAINER_PREFIX = "pda-"
+CONTAINER_SUFFIX = "-agent"
 WORKSPACE_MOUNT = "/workspace"
 
 
@@ -100,7 +101,7 @@ def _get_workspace_name(repo_name: str) -> str:
 
 def _get_container_name(repo_name: str) -> str:
     """Generate container name from repo name."""
-    return f"{CONTAINER_PREFIX}{repo_name}"
+    return f"{CONTAINER_PREFIX}{repo_name}{CONTAINER_SUFFIX}"
 
 
 def _container_exists(client: DockerClient, name: str) -> bool:
@@ -117,6 +118,19 @@ def _is_container_running(client: DockerClient, name: str) -> bool:
     try:
         container = client.containers.get(name)
         return container.status == "running"
+    except NotFound:
+        return False
+
+
+def _check_docker_image(client: DockerClient) -> bool:
+    """Check if the pi-agent-base image exists locally.
+
+    Returns:
+        True if image exists, False otherwise.
+    """
+    try:
+        client.images.get("pi-agent-base")
+        return True
     except NotFound:
         return False
 
@@ -146,6 +160,19 @@ def connect() -> None:
 
     # Get Docker client
     client = _get_docker_client()
+
+    # Check if Docker image exists
+    if not _check_docker_image(client):
+        console.print()
+        console.print("[red]Error:[/] Docker image 'pi-agent-base' not found")
+        console.print()
+        console.print("[yellow]Please build the image first:[/]")
+        console.print()
+        docker_dir = Path(__file__).parent / "docker"
+        console.print(f"  cd {docker_dir}")
+        console.print("  docker build -t pi-agent-base .")
+        console.print()
+        sys.exit(1)
 
     # Check for container
     container_name = _get_container_name(repo_name)
