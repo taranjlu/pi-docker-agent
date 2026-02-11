@@ -280,6 +280,47 @@ def _get_repo_info() -> tuple[str, Path]:
     return repo_name, repo_root
 
 
+def _get_repo_info_silent() -> tuple[str, Path] | None:
+    """Get repository name and root path, returning None if not in a repo."""
+    cwd = Path.cwd()
+
+    # First, check if we're in a jj workspace
+    jj_working_copy = cwd / ".jj" / "working_copy"
+    if jj_working_copy.exists():
+        jj_repo_link = cwd / ".jj" / "repo"
+        if jj_repo_link.exists() and jj_repo_link.is_file():
+            repo_root = Path(jj_repo_link.read_text().strip()).parent.parent
+        else:
+            repo_root = cwd
+    else:
+        # Not in a jj workspace, try to find git root
+        repo_root = cwd
+        while repo_root != repo_root.parent:
+            if (repo_root / ".git").exists():
+                break
+            repo_root = repo_root.parent
+        else:
+            return None
+
+    # Verify it's a git repo
+    try:
+        subprocess.run(
+            ["git", "-C", str(repo_root), "rev-parse", "--git-dir"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        return None
+
+    # Check for jj colocation
+    if not (repo_root / ".jj").exists():
+        return None
+
+    repo_name = repo_root.name
+    return repo_name, repo_root
+
+
 def _get_workspace_name() -> str | None:
     """Get the jj workspace name from the checkout file."""
     checkout_path = Path(".jj/working_copy/checkout")
@@ -677,18 +718,34 @@ def config_add_path(
 
 
 @config_app.command(name="remove-path")
-def config_remove_path(mapping_id: int) -> None:
-    """Remove a path mapping by ID.
+def config_remove_path(identifier: Path) -> None:
+    """Remove a path mapping by ID or local path.
 
     Args:
-        mapping_id: The ID of the mapping to remove (use 'list' to see IDs)
+        identifier: The ID (number) or local path of the mapping to remove
     """
     db = ConfigDB()
-
-    # Show what will be removed
-    mapping = db.get_path_by_id(mapping_id)
+    
+    # Try to parse as ID first, otherwise treat as path
+    mapping = None
+    try:
+        mapping_id = int(str(identifier))
+        mapping = db.get_path_by_id(mapping_id)
+    except ValueError:
+        # Not an integer, treat as path
+        mapping_id = None
+        all_mappings = db.list_paths(scope="global")
+        project_path = _get_repo_info()[1] if _get_repo_info_silent() else None
+        if project_path:
+            all_mappings.extend(db.list_paths(scope="project", project_path=project_path))
+        for m in all_mappings:
+            if m.local_path == identifier.resolve():
+                mapping = m
+                mapping_id = m.id
+                break
+    
     if mapping is None:
-        console.print(f"[red]Error:[/] No mapping found with ID {mapping_id}")
+        console.print(f"[red]Error:[/] No mapping found with ID or path: {identifier}")
         sys.exit(1)
 
     console.print("[yellow]Removing path mapping:[/]")
