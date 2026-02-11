@@ -629,6 +629,19 @@ def config_add_path(
     container_path_resolved = Path(os.path.expandvars(container_path_raw))
 
     db = ConfigDB()
+    
+    # Check if this would override an existing global mapping
+    if scope == "project":
+        existing_global = None
+        for gm in db.list_paths(scope="global"):
+            gm_container = str(gm.container_path) if gm.container_path else f"/workspace/{gm.local_path.name}"
+            if gm_container == str(container_path_resolved):
+                existing_global = gm
+                break
+        if existing_global:
+            console.print(f"[yellow]Warning:[/] This project mapping will override the global mapping:")
+            console.print(f"  Global: {existing_global.local_path} -> {gm_container}")
+    
     mapping_id = db.add_path(
         local_path=LOCAL_PATH,
         container_path=container_path_resolved,
@@ -711,27 +724,36 @@ def config_remove_path(mapping_id: int) -> None:
 def _get_override_indicator(mapping, global_mappings: list, project_mappings: list) -> str:
     """Get visual indicator for path override status.
     
+    For multiple mappings to the same container path, the newest one (highest ID) wins.
+    
     Returns:
         "OVERRIDE" if this project mapping overrides a global one
         "overridden" if this global is overridden by a project mapping
         "" for normal mappings
     """
-
-    if mapping.scope == "project":
-        # Check if this overrides a global mapping with same container path
-        mapping_container = str(mapping.container_path) if mapping.container_path else f"/workspace/{mapping.local_path.name}"
-        for gm in global_mappings:
-            gm_container = str(gm.container_path) if gm.container_path else f"/workspace/{gm.local_path.name}"
-            if gm_container == mapping_container:
-                return "OVERRIDE"
-    elif mapping.scope == "global":
-        # Check if this is overridden by a project mapping
-        mapping_container = str(mapping.container_path) if mapping.container_path else f"/workspace/{mapping.local_path.name}"
-        for pm in project_mappings:
-            pm_container = str(pm.container_path) if pm.container_path else f"/workspace/{pm.local_path.name}"
-            if pm_container == mapping_container:
-                return "overridden"
-    return ""
+    mapping_container = str(mapping.container_path) if mapping.container_path else f"/workspace/{mapping.local_path.name}"
+    
+    # Get all mappings that target this container path
+    all_mappings = list(global_mappings) + list(project_mappings)
+    conflicting = [m for m in all_mappings 
+                   if (str(m.container_path) if m.container_path else f"/workspace/{m.local_path.name}") == mapping_container]
+    
+    if len(conflicting) <= 1:
+        return ""
+    
+    # Find the newest (highest ID)
+    newest = max(conflicting, key=lambda m: m.id)
+    
+    if mapping.id == newest.id:
+        # This is the newest - it overrides others
+        if mapping.scope == "project" and any(m.scope == "global" for m in conflicting if m.id != mapping.id):
+            return "OVERRIDE"
+        return ""
+    else:
+        # This is not the newest - it's overridden
+        if mapping.scope == "global" and newest.scope == "project":
+            return "overridden"
+        return ""
 
 
 @config_app.command(name="list")
@@ -785,29 +807,31 @@ def config_list(
         # Determine override status
         override_status = _get_override_indicator(m, global_mappings, project_mappings)
         
-        # Color local path based on override status
+        # Color paths based on override status
         local_path_str = str(m.local_path)
+        container_path_str = str(m.container_path) if m.container_path else "-"
+        
         if override_status == "OVERRIDE":
             # This project mapping is overriding a global
             local_path_display = f"[green]{local_path_str}[/green]"
+            container_path_display = f"[green]{container_path_str}*[/green]"
         elif override_status == "overridden":
             # This global mapping is being overridden
-            local_path_display = f"[red]{local_path_str} (x)[/red]"
+            local_path_display = f"[red]{local_path_str}[/red]"
+            container_path_display = f"[red]{container_path_str}[/red]"
         else:
             # Normal mapping - no color
             local_path_display = local_path_str
-
-        # Container path styling
-        if m.container_path_raw and m.container_path:
-            if m.container_path_raw != str(m.container_path):
-                # Show raw with resolved in parens
-                container_display = f"{m.container_path_raw} ({m.container_path})"
+            # Determine container display with env var support
+            if m.container_path_raw and m.container_path:
+                if m.container_path_raw != str(m.container_path):
+                    container_path_display = f"{m.container_path_raw} ({m.container_path})"
+                else:
+                    container_path_display = m.container_path_raw
             else:
-                container_display = m.container_path_raw
-        else:
-            container_display = str(m.container_path) if m.container_path else "-"
+                container_path_display = str(m.container_path) if m.container_path else "-"
 
-        # Mode styling (consistant: ro = yellow, rw = no special color)
+        # Mode styling (consistent: ro = yellow, rw = no special color)
         if m.mode == "ro":
             mode_display = f"[yellow]{m.mode}[/yellow]"
         else:
@@ -819,7 +843,7 @@ def config_list(
         table.add_row(
             str(m.id),
             local_path_display,
-            container_display,
+            container_path_display,
             mode_display,
             scope_display,
         )
