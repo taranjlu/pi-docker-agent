@@ -708,10 +708,37 @@ def config_remove_path(mapping_id: int) -> None:
         console.print("[red]Error:[/] Failed to remove mapping")
 
 
+def _get_override_indicator(mapping, global_mappings: list, project_mappings: list) -> str:
+    """Get visual indicator for path override status.
+    
+    Returns:
+        "[OVERRIDE]" if this project mapping overrides a global one
+        "[overridden]" if this global is overridden by a project mapping
+        "" for normal mappings
+    """
+
+    if mapping.scope == "project":
+        # Check if this overrides a global mapping with same container path
+        mapping_container = str(mapping.container_path) if mapping.container_path else f"/workspace/{mapping.local_path.name}"
+        for gm in global_mappings:
+            gm_container = str(gm.container_path) if gm.container_path else f"/workspace/{gm.local_path.name}"
+            if gm_container == mapping_container:
+                return "[OVERRIDE]"
+    elif mapping.scope == "global":
+        # Check if this is overridden by a project mapping
+        mapping_container = str(mapping.container_path) if mapping.container_path else f"/workspace/{mapping.local_path.name}"
+        for pm in project_mappings:
+            pm_container = str(pm.container_path) if pm.container_path else f"/workspace/{pm.local_path.name}"
+            if pm_container == mapping_container:
+                return "[overridden]"
+    return ""
+
+
 @config_app.command(name="list")
 def config_list(
     *,
     scope: Scope | None = None,
+    show_overrides: bool = True,
 ) -> None:
     """List all path mappings.
 
@@ -722,18 +749,30 @@ def config_list(
 
     # For project scope filter, get current project
     project_path = None
-    if scope == "project":
-        try:
-            _, project_path = _get_repo_info()
-        except SystemExit:
-            pass  # Will just show empty list
+    try:
+        _, project_path = _get_repo_info()
+    except SystemExit:
+        pass  # Not in a repo, that's ok
 
-    mappings = db.list_paths(scope=scope, project_path=project_path)
+    # Get filtered mappings for display
+    if scope == "project":
+        mappings = db.list_paths(scope="project", project_path=project_path)
+    elif scope == "global":
+        mappings = db.list_paths(scope="global")
+    else:
+        # No scope filter - show all applicable (global + current project)
+        mappings = db.get_paths_for_project(project_path) if project_path else db.list_paths(scope="global")
 
     if not mappings:
         console.print("[dim]No path mappings configured[/]")
         console.print("[dim]Add one with: pda config add-path <local_path>[/]")
         return
+
+    # Get all mappings for override detection
+    global_mappings = db.list_paths(scope="global")
+    project_mappings = db.list_paths(scope="project", project_path=project_path) if project_path else []
+    
+
 
     table = Table(title="Path Mappings")
     table.add_column("ID", style="cyan", justify="right")
@@ -741,6 +780,14 @@ def config_list(
     table.add_column("Container Path", overflow="fold")
     table.add_column("Mode", justify="center")
     table.add_column("Scope", justify="center")
+    
+    # Check if any overrides exist to decide whether to show Status column
+    has_overrides = any(
+        _get_override_indicator(m, global_mappings, project_mappings)
+        for m in mappings
+    )
+    if has_overrides:
+        table.add_column("Status", justify="center")
 
     for m in mappings:
         mode_style = "green" if m.mode == "rw" else "yellow"
@@ -755,13 +802,32 @@ def config_list(
         else:
             container_display = str(m.container_path) if m.container_path else "-"
 
-        table.add_row(
-            str(m.id),
-            str(m.local_path),
-            container_display,
-            f"[{mode_style}]{m.mode}[/{mode_style}]",
-            f"[{scope_style}]{m.scope}[/{scope_style}]",
-        )
+        # Get override indicator
+        status = ""
+        if has_overrides:
+            status = _get_override_indicator(m, global_mappings, project_mappings)
+            if status == "[OVERRIDE]":
+                status = "[red]OVERRIDE[/red]"
+            elif status == "[overridden]":
+                status = "[dim]overridden[/dim]"
+
+        if has_overrides:
+            table.add_row(
+                str(m.id),
+                str(m.local_path),
+                container_display,
+                f"[{mode_style}]{m.mode}[/{mode_style}]",
+                f"[{scope_style}]{m.scope}[/{scope_style}]",
+                status,
+            )
+        else:
+            table.add_row(
+                str(m.id),
+                str(m.local_path),
+                container_display,
+                f"[{mode_style}]{m.mode}[/{mode_style}]",
+                f"[{scope_style}]{m.scope}[/{scope_style}]",
+            )
 
     console.print(table)
 
