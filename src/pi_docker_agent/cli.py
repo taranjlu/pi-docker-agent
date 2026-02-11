@@ -996,6 +996,7 @@ def config_set(
     /,
     *,
     global_: Annotated[bool, Parameter(name="--global", negative=False)] = False,
+    force: Annotated[bool, Parameter(name="--force", negative=False)] = False,
 ) -> None:
     """Set a configuration value.
 
@@ -1006,8 +1007,22 @@ def config_set(
         key: The configuration key
         value: The value to set
         --global: Set globally (default: project-specific)
+        --force: Allow setting unknown keys without validation
     """
     db = ConfigDB()
+    
+    # Validate the key against schema
+    is_valid, message = db.validate_config_key(key)
+    if not is_valid and not force:
+        console.print(f"[red]Error:[/] {message}")
+        console.print("[dim]Use --force to set this key anyway[/]")
+        sys.exit(1)
+    if not is_valid and force:
+        console.print(f"[yellow]Warning:[/] {message}")
+        console.print(f"[dim]Setting anyway due to --force[/]")
+    elif is_valid:
+        # Show description for known keys
+        console.print(f"[dim]{message}[/]")
     
     scope: Scope = "global" if global_ else "project"
     project_path = None
@@ -1025,6 +1040,31 @@ def config_set(
         console.print(f"[green]✓ Set globally:[/] {key} = {value}")
     else:
         console.print(f"[green]✓ Set for project:[/] {key} = {value}")
+
+
+@config_app.command(name="list-keys")
+def config_list_keys() -> None:
+    """List all valid configuration keys."""
+    from pi_docker_agent.config import CURRENT_CONFIG_SCHEMA
+    
+    console.print(f"[bold]Configuration keys (schema v{CURRENT_CONFIG_SCHEMA.version}):[/]")
+    console.print()
+    
+    if not CURRENT_CONFIG_SCHEMA.keys:
+        console.print("[dim]No configuration keys defined[/]")
+        return
+    
+    for key_name in CURRENT_CONFIG_SCHEMA.get_valid_keys():
+        key_def = CURRENT_CONFIG_SCHEMA.get_key(key_name)
+        if key_def:
+            console.print(f"[bold]{key_name}[/]")
+            console.print(f"  {key_def.description}")
+            if key_def.default_value:
+                console.print(f"  [dim]Default: {key_def.default_value}[/]")
+            if key_def.example and key_def.example != key_def.default_value:
+                console.print(f"  [dim]Example: {key_def.example}[/]")
+            console.print(f"  [dim]Since: v{key_def.since_version}[/]")
+            console.print()
 
 
 @config_app.command(name="get")

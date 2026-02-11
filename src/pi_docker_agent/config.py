@@ -17,6 +17,52 @@ Mode = Literal["rw", "ro"]
 Scope = Literal["global", "project"]
 
 
+class ConfigKey(BaseModel):
+    """Definition of a supported configuration key for pda."""
+    name: str
+    description: str
+    default_value: str | None = None
+    example: str | None = None
+    since_version: str = "0.1.0"  # When this key was added
+
+
+class ConfigSchema(BaseModel):
+    """Schema defining all supported configuration keys for pda.
+    
+    This allows validation of config keys and provides documentation.
+    The version field enables schema migrations and feature detection.
+    """
+    version: str = "1.0.0"  # Schema version for migrations
+    keys: dict[str, ConfigKey] = Field(default_factory=dict)
+    
+    def get_key(self, name: str) -> ConfigKey | None:
+        """Get a config key definition by name."""
+        return self.keys.get(name)
+    
+    def is_valid_key(self, name: str) -> bool:
+        """Check if a key name is a supported configuration key."""
+        return name in self.keys
+    
+    def get_valid_keys(self) -> list[str]:
+        """Get list of all valid key names."""
+        return sorted(self.keys.keys())
+
+
+# The current schema for this version of pda
+CURRENT_CONFIG_SCHEMA = ConfigSchema(
+    version="1.0.0",
+    keys={
+        "docker_image": ConfigKey(
+            name="docker_image",
+            description="The Docker image to use for pi-coding-agent containers",
+            default_value="ghcr.io/mariozechner/pi-coding-agent:latest",
+            example="ghcr.io/mariozechner/pi-coding-agent:latest",
+            since_version="0.1.0",
+        ),
+    }
+)
+
+
 class ImageEnvVar(BaseModel):
     """Definition of an environment variable in a Docker image."""
     name: str
@@ -820,3 +866,58 @@ CREATE TABLE schema_history (
                    FROM image_schemas ORDER BY image_name"""
             ).fetchall()
             return [(row[0], row[1]) for row in rows]
+
+    def get_stored_config_schema(self) -> ConfigSchema | None:
+        """Get the stored config schema for this database.
+        
+        Returns:
+            The stored ConfigSchema or None if not found
+        """
+        with sqlite3.connect(self.db_path) as conn:
+            row = conn.execute(
+                "SELECT value FROM settings WHERE key = '_config_schema' AND scope = 'global'"
+            ).fetchone()
+            if row:
+                return ConfigSchema.model_validate_json(row[0])
+            return None
+
+    def store_config_schema(self, schema: ConfigSchema) -> None:
+        """Store the config schema.
+        
+        Args:
+            schema: The ConfigSchema to store
+        """
+        with sqlite3.connect(self.db_path) as conn:
+            conn.execute(
+                """INSERT INTO settings (key, scope, project_path, value, updated_at)
+                   VALUES ('_config_schema', 'global', NULL, ?, CURRENT_TIMESTAMP)
+                   ON CONFLICT(key, scope, project_path) DO UPDATE SET
+                       value = excluded.value,
+                       updated_at = CURRENT_TIMESTAMP""",
+                (schema.model_dump_json(),),
+            )
+            conn.commit()
+
+    def validate_config_key(self, key: str) -> tuple[bool, str]:
+        """Validate a config key against the schema.
+        
+        Args:
+            key: The configuration key to validate
+            
+        Returns:
+            Tuple of (is_valid, message)
+        """
+        # First check current schema (code)
+        if CURRENT_CONFIG_SCHEMA.is_valid_key(key):
+            config_key = CURRENT_CONFIG_SCHEMA.get_key(key)
+            if config_key:
+                return True, f"{config_key.description} (since v{config_key.since_version})"
+            return True, ""
+        
+        # Key not found - get list of valid keys
+        valid_keys = CURRENT_CONFIG_SCHEMA.get_valid_keys()
+        suggestion = ""
+        if valid_keys:
+            suggestion = f" Valid keys: {', '.join(valid_keys)}"
+        
+        return False, f"Unknown configuration key: {key}.{suggestion}"
