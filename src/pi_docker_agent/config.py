@@ -13,6 +13,66 @@ from platformdirs import user_data_dir
 Mode = Literal["rw", "ro"]
 Scope = Literal["global", "project"]
 
+# Known environment variables defined in the pi-coding-agent Docker image
+# These are used to resolve container paths on the host for display/validation
+CONTAINER_ENV_DEFAULTS = {
+    "HOME": "/home/pi",
+    "USER": "pi",
+}
+
+# Derived env vars that depend on other vars
+CONTAINER_ENV_DERIVED = {
+    "XDG_CONFIG_HOME": "${HOME}/.config",
+    "XDG_DATA_HOME": "${HOME}/.local/share",
+    "XDG_CACHE_HOME": "${HOME}/.cache",
+    "GIT_CONFIG_GLOBAL": "${XDG_CONFIG_HOME}/git/config",
+    "PI_CODING_AGENT_DIR": "${XDG_CONFIG_HOME}/pi/agent",
+}
+
+
+def resolve_container_path(path: str, warn_on_unresolved: bool = True) -> tuple[str, list[str]]:
+    """Resolve a container path with known environment variables.
+    
+    Args:
+        path: The path potentially containing env var references
+        warn_on_unresolved: Whether to collect warnings for unresolved vars
+        
+    Returns:
+        Tuple of (resolved_path, list_of_warnings)
+    """
+    import os
+    import re
+    
+    warnings = []
+    resolved = path
+    
+    # Build the full env dict
+    env = {**CONTAINER_ENV_DEFAULTS}
+    
+    # Resolve derived vars (they may reference base vars)
+    for var, value in CONTAINER_ENV_DERIVED.items():
+        # Expand any ${VAR} or $VAR references in the value
+        expanded = value
+        for v, val in env.items():
+            expanded = expanded.replace(f"${{{v}}}", val)
+            expanded = expanded.replace(f"${v}", val)
+        env[var] = expanded
+    
+    # Now resolve the path
+    # Pattern matches $VAR or ${VAR}
+    pattern = re.compile(r'\$\{(\w+)\}|\$(\w+)')
+    
+    def replace_var(match):
+        var_name = match.group(1) or match.group(2)
+        if var_name in env:
+            return env[var_name]
+        if warn_on_unresolved:
+            warnings.append(f"${var_name}")
+        return match.group(0)  # Keep original if not found
+    
+    resolved = pattern.sub(replace_var, path)
+    return resolved, warnings
+
 
 @dataclass
 class PathMapping:
@@ -323,10 +383,8 @@ CREATE TABLE schema_history (
         Returns:
             Resolved Path
         """
-        import os
-
-        # Expand environment variables
-        expanded = os.path.expandvars(path_str)
+        # Use the shared resolver for known container env vars
+        expanded, _ = resolve_container_path(path_str, warn_on_unresolved=False)
         return Path(expanded)
 
     def add_path(

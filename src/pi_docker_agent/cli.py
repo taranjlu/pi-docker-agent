@@ -17,7 +17,7 @@ from docker.errors import NotFound
 from rich.console import Console
 from rich.table import Table
 
-from pi_docker_agent.config import ConfigDB, Mode, Scope
+from pi_docker_agent.config import ConfigDB, Mode, Scope, resolve_container_path
 
 app = cyclopts.App(
     name="pda",
@@ -665,10 +665,17 @@ def config_add_path(
             console.print("[red]Error:[/] Must be in a git repository for project-scoped paths")
             sys.exit(1)
 
-    # Store container path (env vars are resolved inside the container, not here)
+    # Store container path
     container_path_raw = CONTAINER_PATH or f"/workspace/{LOCAL_PATH.name}"
-    # Don't resolve env vars on host - they resolve in the container
-    container_path_for_storage = container_path_raw
+    
+    # Resolve env vars that we know about (for display/validation)
+    container_path_resolved, unresolved_vars = resolve_container_path(container_path_raw)
+    if unresolved_vars:
+        console.print(f"[yellow]Warning:[/] Unknown environment variable(s) in path: {', '.join(unresolved_vars)}")
+        console.print(f"[dim]  The path will be resolved at container runtime[/]")
+    
+    # Use resolved path for storage (if fully resolved), otherwise raw
+    container_path_for_storage = container_path_resolved if not unresolved_vars else container_path_raw
 
     db = ConfigDB()
     
@@ -677,11 +684,11 @@ def config_add_path(
         overridden = []
         for m in db.list_paths(scope="global"):
             m_container = str(m.container_path) if m.container_path else f"/workspace/{m.local_path.name}"
-            if m_container == container_path_raw:
+            if m_container == container_path_for_storage:
                 overridden.append((m.id, m.local_path, m.scope))
         for m in db.list_paths(scope="project", project_path=project_path):
             m_container = str(m.container_path) if m.container_path else f"/workspace/{m.local_path.name}"
-            if m_container == container_path_raw:
+            if m_container == container_path_for_storage:
                 overridden.append((m.id, m.local_path, m.scope))
         if overridden:
             console.print(f"[yellow]Warning:[/] This project mapping will override existing mapping(s):")
@@ -699,7 +706,10 @@ def config_add_path(
 
     console.print(f"[green]✓ Added path mapping (ID: {mapping_id})[/]")
     console.print(f"  Local: {LOCAL_PATH}")
-    console.print(f"  Container: {container_path_raw}")
+    if container_path_raw != container_path_for_storage:
+        console.print(f"  Container: {container_path_raw} ({container_path_for_storage})")
+    else:
+        console.print(f"  Container: {container_path_raw}")
     console.print(f"  Mode: {mode}")
     console.print(f"  Scope: {scope}")
 
@@ -813,6 +823,29 @@ def _get_override_indicator(mapping, global_mappings: list, project_mappings: li
         return "overridden"
 
 
+@config_app.command(name="env")
+def config_env() -> None:
+    """Show known container environment variables used for path resolution."""
+    from pi_docker_agent.config import CONTAINER_ENV_DEFAULTS, CONTAINER_ENV_DERIVED
+    
+    console.print("[bold]Known container environment variables:[/]")
+    console.print()
+    console.print("[dim]Base variables:[/]")
+    for var, value in CONTAINER_ENV_DEFAULTS.items():
+        console.print(f"  {var}={value}")
+    console.print()
+    console.print("[dim]Derived variables (computed from base):[/]")
+    for var, value in CONTAINER_ENV_DERIVED.items():
+        # Show the expanded value too
+        expanded, _ = resolve_container_path(value, warn_on_unresolved=False)
+        if expanded != value:
+            console.print(f"  {var}={value} ({expanded})")
+        else:
+            console.print(f"  {var}={value}")
+    console.print()
+    console.print("[dim]Note: Unknown variables will be resolved at container runtime[/]")
+
+
 @config_app.command(name="list")
 def config_list(
     *,
@@ -879,11 +912,16 @@ def config_list(
         else:
             # Normal mapping - no color
             local_path_display = local_path_str
-            # Show container path (env vars unresolved - they resolve in container)
-            if m.container_path_raw:
-                container_path_display = m.container_path_raw
-            elif m.container_path:
-                container_path_display = str(m.container_path)
+            # Show container path with resolved value in parens if different
+            raw_path = m.container_path_raw or ""
+            resolved_path = str(m.container_path) if m.container_path else ""
+            
+            if raw_path and resolved_path and raw_path != resolved_path:
+                container_path_display = f"{raw_path} ({resolved_path})"
+            elif raw_path:
+                container_path_display = raw_path
+            elif resolved_path:
+                container_path_display = resolved_path
             else:
                 container_path_display = "-"
 
