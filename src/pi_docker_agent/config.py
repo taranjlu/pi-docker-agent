@@ -84,7 +84,7 @@ class ConfigDB:
 
         # Auto-generate container path if not provided
         if container_path is None:
-            container_path = Path("/workspace") / local_path.name
+            container_path = Path("/config") / local_path.name
 
         with sqlite3.connect(self.db_path) as conn:
             cursor = conn.execute(

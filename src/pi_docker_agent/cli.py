@@ -455,9 +455,9 @@ def config_add_path(
 
     Args:
         LOCAL_PATH: Path on the host to map into the container
-        CONTAINER_PATH: Path inside the container (default: /workspace/<basename>)
+        CONTAINER_PATH: Path inside the container (default: /config/<basename>)
         mode: 'rw' for read-write, 'ro' for read-only
-        --global: Make this mapping available to all projects (default: project-specific)
+        --global: Make this mapping available to all projects (default: project-specific, i.e. local to the repo)
     """
     LOCAL_PATH = LOCAL_PATH.resolve()
 
@@ -488,7 +488,7 @@ def config_add_path(
 
     console.print(f"[green]✓ Added path mapping (ID: {mapping_id})[/]")
     console.print(f"  Local: {LOCAL_PATH}")
-    console.print(f"  Container: {CONTAINER_PATH or f'/workspace/{LOCAL_PATH.name}'}")
+    console.print(f"  Container: {CONTAINER_PATH or f'/config/{LOCAL_PATH.name}'}")
     console.print(f"  Mode: {mode}")
     console.print(f"  Scope: {scope}")
 
