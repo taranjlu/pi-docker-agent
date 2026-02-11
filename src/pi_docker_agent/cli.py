@@ -132,6 +132,24 @@ def _add_to_gitignore(repo_root: Path, path: Path) -> bool:
         return False
 
 
+def _path_is_mapped(path_mappings: list, container_path: str | Path) -> bool:
+    """Check if a container path is already mapped.
+
+    Args:
+        path_mappings: List of PathMapping objects
+        container_path: The container path to check for
+
+    Returns:
+        True if the path is mapped, False otherwise
+    """
+    container_path_str = str(container_path)
+    for m in path_mappings:
+        mapped_path = str(m.container_path) if m.container_path else f"/workspace/{m.local_path.name}"
+        if mapped_path == container_path_str or mapped_path.rstrip("/") == container_path_str.rstrip("/"):
+            return True
+    return False
+
+
 def _remove_from_gitignore(repo_root: Path, path: Path) -> bool:
     """Remove a path from .gitignore.
 
@@ -398,6 +416,43 @@ def connect() -> None:
             mode_str = "(ro)" if m.mode == "ro" else ""
             console.print(f"  [dim]{m.local_path} -> {m.container_path or f'/workspace/{m.local_path.name}'}{mode_str}[/]")
 
+    # Validate required paths are mapped
+    pi_agent_config_mapped = _path_is_mapped(path_mappings, "/home/pi/.config/pi/agent")
+    auth_available = bool(_load_auth_env_vars())
+
+    if not pi_agent_config_mapped:
+        console.print()
+        console.print("[red]Error:[/] Pi agent config path not mapped")
+        console.print("[dim]Required:[/] ~/.config/pi/agent -> /home/pi/.config/pi/agent")
+        console.print()
+        console.print("[yellow]Add the mapping:[/]")
+        console.print("  pda config add-path ~/.config/pi/agent /home/pi/.config/pi/agent --mode ro")
+        console.print()
+        sys.exit(1)
+
+    if not auth_available:
+        console.print()
+        console.print("[red]Error:[/] No API authentication configured")
+        console.print("[dim]Required:[/] OPENROUTER_API_KEY, OPENAI_API_KEY, ANTHROPIC_API_KEY, or GEMINI_API_KEY")
+        console.print()
+        console.print("[yellow]Set one of these environment variables, or add to:[/]")
+        console.print("  ~/.config/pi/agent/auth.json")
+        console.print()
+        sys.exit(1)
+
+    # Warn about APPEND_SYSTEM.md
+    append_system_mapped = _path_is_mapped(path_mappings, "/home/pi/.config/pi/agent/APPEND_SYSTEM.md")
+    if not append_system_mapped:
+        host_config = _get_host_agent_config_path()
+        if host_config and (host_config / "APPEND_SYSTEM.md").exists():
+            console.print()
+            console.print("[yellow]Warning:[/] APPEND_SYSTEM.md is not mapped")
+            console.print("[dim]Your custom system instructions won't be available in the container[/]")
+            console.print()
+            console.print("[dim]To add it:[/]")
+            console.print("  pda config add-path ~/.config/pi/agent/APPEND_SYSTEM.md /home/pi/.config/pi/agent/APPEND_SYSTEM.md --mode ro")
+            console.print()
+
     if _container_exists(client, container_name):
         if _is_container_running(client, container_name):
             console.print("[green]Container is running, connecting...[/]")
@@ -412,19 +467,6 @@ def connect() -> None:
         workspace_dir = repo_root / "workspaces" / "agent"
         workspace_dir.mkdir(parents=True, exist_ok=True)
 
-        # Create sessions directory structure
-        sessions_dir = repo_root / ".pi-sessions" / "sessions"
-        sessions_dir.mkdir(parents=True, exist_ok=True)
-
-        # Create empty settings.json if it doesn't exist
-        settings_file = repo_root / ".pi-sessions" / "settings.json"
-        if not settings_file.exists():
-            settings_file.write_text("{}")
-
-        # Find agent config path
-        pda_config_path = Path(__file__).parent.parent.parent / "docker" / "config" / "pi" / "agent"
-        host_agent_config = _get_host_agent_config_path()
-
         # Run docker compose
         compose_file = Path(__file__).parent.parent.parent / "docker" / "docker-compose.yml"
         if not compose_file.exists():
@@ -437,7 +479,7 @@ def connect() -> None:
         if path_mappings:
             override_content = _generate_compose_overrides(path_mappings, repo_root)
             if override_content:
-                override_file = repo_root / ".pi-sessions" / "docker-compose.override.yml"
+                override_file = workspace_dir / "docker-compose.override.yml"
                 override_file.write_text(override_content)
                 compose_args.extend(["-f", str(override_file)])
 
@@ -447,17 +489,11 @@ def connect() -> None:
         env["PDA_REPO_PATH"] = str(repo_root)
         env["PDA_CONTAINER_NAME"] = container_name
         env["PDA_WORKSPACE_PATH"] = str(workspace_dir)
-        env["PDA_CONFIG_PATH"] = str(host_agent_config) if host_agent_config else str(pda_config_path)
 
         # Load auth from host
         auth_vars = _load_auth_env_vars()
         for key, value in auth_vars.items():
             env[key] = value
-
-        # Warn if no auth available
-        if not auth_vars:
-            console.print("[yellow]Warning:[/] No API keys found in environment or auth.json")
-            console.print("[dim]Set OPENROUTER_API_KEY, OPENAI_API_KEY, ANTHROPIC_API_KEY, or GEMINI_API_KEY[/]")
 
         result = subprocess.run(
             compose_args,
@@ -529,9 +565,8 @@ def cleanup() -> None:
         sys.exit(1)
 
     console.print()
-    console.print("[dim]Note: Workspace and session data are preserved[/]")
+    console.print("[dim]Note: Workspace data is preserved[/]")
     console.print(f"[dim]Agent workspace:[/] {repo_root / 'workspaces' / 'agent'}")
-    console.print(f"[dim]Agent sessions:[/] {repo_root / '.pi-sessions' / 'sessions'}")
 
 
 # =============================================================================
@@ -558,7 +593,7 @@ def config_add_path(
 
     Args:
         LOCAL_PATH: Path on the host to map into the container
-        CONTAINER_PATH: Path inside the container (default: /config/<basename>)
+        CONTAINER_PATH: Path inside the container (default: /workspace/<basename>)
         mode: 'rw' for read-write, 'ro' for read-only
         --global: Make this mapping available to all projects (default: project-specific, i.e. local to the repo)
         --ignore: Add LOCAL_PATH to .gitignore (only valid for project-scoped paths)
@@ -592,7 +627,7 @@ def config_add_path(
 
     console.print(f"[green]✓ Added path mapping (ID: {mapping_id})[/]")
     console.print(f"  Local: {LOCAL_PATH}")
-    console.print(f"  Container: {CONTAINER_PATH or f'/config/{LOCAL_PATH.name}'}")
+    console.print(f"  Container: {CONTAINER_PATH or f'/workspace/{LOCAL_PATH.name}'}")
     console.print(f"  Mode: {mode}")
     console.print(f"  Scope: {scope}")
 
