@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import os
+import sqlite3
 import subprocess
 import sys
 from pathlib import Path
@@ -51,6 +52,132 @@ def _get_host_agent_config_path() -> Path | None:
     return None
 
 
+def _is_ignored(repo_root: Path, path: Path) -> bool:
+    """Check if a path is already in .gitignore.
+
+    Args:
+        repo_root: Repository root containing .gitignore
+        path: Path to check (relative to repo_root or absolute)
+
+    Returns:
+        True if path is in .gitignore, False otherwise
+    """
+    gitignore = repo_root / ".gitignore"
+    if not gitignore.exists():
+        return False
+
+    # Get relative path from repo_root
+    try:
+        rel_path = path.relative_to(repo_root)
+    except ValueError:
+        # path is not under repo_root
+        return False
+
+    content = gitignore.read_text()
+    patterns = [line.strip() for line in content.splitlines() if line.strip() and not line.startswith("#")]
+
+    # Check exact match or directory pattern
+    path_str = str(rel_path)
+    for pattern in patterns:
+        if pattern == path_str or pattern == f"{path_str}/":
+            return True
+        # Also check if pattern matches as a prefix (for directory ignores)
+        if path_str.startswith(pattern.rstrip("/")):
+            return True
+
+    return False
+
+
+def _add_to_gitignore(repo_root: Path, path: Path) -> bool:
+    """Add a path to .gitignore.
+
+    Args:
+        repo_root: Repository root containing .gitignore
+        path: Path to add (relative to repo_root or absolute)
+
+    Returns:
+        True if successfully added, False otherwise
+    """
+    gitignore = repo_root / ".gitignore"
+
+    # Get relative path from repo_root
+    try:
+        rel_path = path.relative_to(repo_root)
+    except ValueError:
+        console.print(f"[yellow]Warning:[/] Path {path} is not under repo root, cannot add to .gitignore")
+        return False
+
+    # Check if already ignored
+    if _is_ignored(repo_root, path):
+        return True
+
+    path_str = str(rel_path)
+    # Add trailing slash if it's a directory
+    if path.is_dir() and not path_str.endswith("/"):
+        path_str += "/"
+
+    try:
+        with open(gitignore, "a") as f:
+            # Add a newline before if file doesn't end with one
+            if gitignore.exists() and gitignore.stat().st_size > 0:
+                f.seek(0, 2)  # Seek to end
+                f.seek(f.tell() - 1, 0)
+                last_char = f.read(1)
+                if last_char != "\n":
+                    f.write("\n")
+            f.write(f"{path_str}\n")
+        return True
+    except Exception as e:
+        console.print(f"[yellow]Warning:[/] Could not add to .gitignore: {e}")
+        return False
+
+
+def _remove_from_gitignore(repo_root: Path, path: Path) -> bool:
+    """Remove a path from .gitignore.
+
+    Args:
+        repo_root: Repository root containing .gitignore
+        path: Path to remove (relative to repo_root or absolute)
+
+    Returns:
+        True if successfully removed or not present, False on error
+    """
+    gitignore = repo_root / ".gitignore"
+    if not gitignore.exists():
+        return True
+
+    # Get relative path from repo_root
+    try:
+        rel_path = path.relative_to(repo_root)
+    except ValueError:
+        return False
+
+    path_str = str(rel_path)
+
+    try:
+        content = gitignore.read_text()
+        lines = content.splitlines(keepends=True)
+
+        # Find and remove matching lines
+        new_lines = []
+        removed = False
+        for line in lines:
+            stripped = line.strip()
+            # Check if this line matches our path (with or without trailing slash)
+            if stripped == path_str or stripped == f"{path_str}/":
+                removed = True
+                continue
+            new_lines.append(line)
+
+        if removed:
+            gitignore.write_text("".join(new_lines))
+
+        return True
+    except Exception as e:
+        console.print(f"[yellow]Warning:[/] Could not update .gitignore: {e}")
+        return False
+
+
 def _load_auth_env_vars() -> dict[str, str]:
     """Load auth from host's auth.json if available."""
     auth_vars = {}
@@ -84,28 +211,6 @@ def _load_auth_env_vars() -> dict[str, str]:
                     pass
 
     return auth_vars
-
-
-def _ensure_pi_sessions_ignored(repo_root: Path) -> None:
-    """Ensure .pi-sessions/ is in .gitignore."""
-    gitignore = repo_root / ".gitignore"
-    ignore_pattern = ".pi-sessions/"
-
-    if gitignore.exists():
-        content = gitignore.read_text()
-        if ignore_pattern in content:
-            return
-
-    console.print()
-    console.print(f"[yellow]Warning:[/] {ignore_pattern} is not in .gitignore")
-    console.print("[dim]Agent sessions will be tracked by git/jj otherwise.[/]")
-
-    try:
-        with open(gitignore, "a") as f:
-            f.write(f"\n# Pi agent sessions\n{ignore_pattern}\n")
-        console.print(f"[green]✓ Added {ignore_pattern} to .gitignore[/]")
-    except Exception:
-        console.print(f"[yellow]Please add '{ignore_pattern}' to your .gitignore manually[/]")
 
 
 def _get_repo_info() -> tuple[str, Path]:
@@ -261,9 +366,6 @@ def connect() -> None:
 
     if workspace_name != expected_workspace:
         console.print(f"[yellow]Warning:[/] Workspace is '{workspace_name}', expected '{expected_workspace}'")
-
-    # Ensure .pi-sessions is gitignored
-    _ensure_pi_sessions_ignored(repo_root)
 
     # Get Docker client
     client = _get_docker_client()
@@ -450,6 +552,7 @@ def config_add_path(
     *,
     mode: Mode = "rw",
     global_: Annotated[bool, Parameter(negative=False)] = False,
+    ignore: Annotated[bool, Parameter(negative=False)] = False,
 ) -> None:
     """Add a path mapping for container bind mounts.
 
@@ -458,6 +561,7 @@ def config_add_path(
         CONTAINER_PATH: Path inside the container (default: /config/<basename>)
         mode: 'rw' for read-write, 'ro' for read-only
         --global: Make this mapping available to all projects (default: project-specific, i.e. local to the repo)
+        --ignore: Add LOCAL_PATH to .gitignore (only valid for project-scoped paths)
     """
     LOCAL_PATH = LOCAL_PATH.resolve()
 
@@ -492,6 +596,17 @@ def config_add_path(
     console.print(f"  Mode: {mode}")
     console.print(f"  Scope: {scope}")
 
+    # Handle --ignore flag for project-scoped paths
+    if ignore:
+        if scope == "global":
+            console.print("[yellow]Warning:[/] --ignore only applies to project-scoped paths, ignoring")
+        elif project_path:
+            if _is_ignored(project_path, LOCAL_PATH):
+                console.print(f"[dim]Path already in .gitignore[/]")
+            else:
+                if _add_to_gitignore(project_path, LOCAL_PATH):
+                    console.print(f"[green]✓ Added {LOCAL_PATH.name} to .gitignore[/]")
+
 
 @config_app.command(name="remove-path")
 def config_remove_path(mapping_id: int) -> None:
@@ -512,6 +627,29 @@ def config_remove_path(mapping_id: int) -> None:
     console.print(f"  ID: {mapping.id}")
     console.print(f"  Local: {mapping.local_path}")
     console.print(f"  Container: {mapping.container_path}")
+
+    # Check if path is in .gitignore (only for project-scoped paths)
+    if mapping.scope == "project" and mapping.local_path.exists():
+        # Try to find the project root from the database
+        # We need to query the DB to get the project_path
+        with sqlite3.connect(db.db_path) as conn:
+            conn.row_factory = sqlite3.Row
+            row = conn.execute(
+                "SELECT project_path FROM path_mappings WHERE id = ?",
+                (mapping_id,),
+            ).fetchone()
+            project_path = Path(row["project_path"]) if row and row["project_path"] else None
+
+        if project_path and _is_ignored(project_path, mapping.local_path):
+            console.print()
+            console.print(f"[yellow]Note:[/] {mapping.local_path.name} is in .gitignore")
+            # Prompt for removal
+            response = input("Remove from .gitignore? [y/N]: ").strip().lower()
+            if response in ("y", "yes"):
+                if _remove_from_gitignore(project_path, mapping.local_path):
+                    console.print(f"[green]✓ Removed from .gitignore[/]")
+                else:
+                    console.print(f"[yellow]Warning:[/] Could not remove from .gitignore")
 
     if db.remove_path(mapping_id):
         console.print("[green]✓ Removed[/]")
