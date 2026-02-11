@@ -7,11 +7,15 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from typing import Literal
 
 import cyclopts
 from docker import DockerClient
 from docker.errors import NotFound
 from rich.console import Console
+from rich.table import Table
+
+from pi_docker_agent.config import ConfigDB, Mode, Scope
 
 app = cyclopts.App(
     name="pda",
@@ -203,6 +207,40 @@ def _check_docker_image(client: DockerClient) -> bool:
         return False
 
 
+def _generate_compose_overrides(
+    path_mappings: list,
+    repo_root: Path,
+) -> str:
+    """Generate a docker-compose override file for path mappings.
+
+    Args:
+        path_mappings: List of PathMapping objects
+        repo_root: The repository root path
+
+    Returns:
+        YAML content for the override file
+    """
+    if not path_mappings:
+        return ""
+
+    volumes = []
+    for m in path_mappings:
+        if not m.local_path.exists():
+            continue
+        container_path = m.container_path or f"/workspace/{m.local_path.name}"
+        ro_suffix = ":ro" if m.mode == "ro" else ""
+        volumes.append(f"      - {m.local_path}:{container_path}{ro_suffix}")
+
+    if not volumes:
+        return ""
+
+    return f"""services:
+  agent:
+    volumes:
+{"\n".join(volumes)}
+"""
+
+
 @app.command
 def connect() -> None:
     """Connect to a pi-coding-agent container for the current repo."""
@@ -247,6 +285,16 @@ def connect() -> None:
     console.print(f"[dim]Workspace:[/] {workspace_name}")
     console.print(f"[dim]Container:[/] {container_name}")
 
+    # Get configured path mappings
+    db = ConfigDB()
+    path_mappings = db.get_paths_for_project(repo_root)
+
+    if path_mappings:
+        console.print(f"[dim]Path mappings:[/] {len(path_mappings)} configured")
+        for m in path_mappings:
+            mode_str = "(ro)" if m.mode == "ro" else ""
+            console.print(f"  [dim]{m.local_path} -> {m.container_path or f'/workspace/{m.local_path.name}'}{mode_str}[/]")
+
     if _container_exists(client, container_name):
         if _is_container_running(client, container_name):
             console.print("[green]Container is running, connecting...[/]")
@@ -280,6 +328,18 @@ def connect() -> None:
             console.print(f"[red]Error:[/] Compose file not found: {compose_file}")
             sys.exit(1)
 
+        # Generate override file for path mappings if needed
+        compose_args = ["docker", "compose", "-f", str(compose_file)]
+
+        if path_mappings:
+            override_content = _generate_compose_overrides(path_mappings, repo_root)
+            if override_content:
+                override_file = repo_root / ".pi-sessions" / "docker-compose.override.yml"
+                override_file.write_text(override_content)
+                compose_args.extend(["-f", str(override_file)])
+
+        compose_args.extend(["-p", container_name, "up", "-d", "--no-build"])
+
         env = os.environ.copy()
         env["PDA_REPO_PATH"] = str(repo_root)
         env["PDA_CONTAINER_NAME"] = container_name
@@ -297,7 +357,7 @@ def connect() -> None:
             console.print("[dim]Set OPENROUTER_API_KEY, OPENAI_API_KEY, ANTHROPIC_API_KEY, or GEMINI_API_KEY[/]")
 
         result = subprocess.run(
-            ["docker", "compose", "-f", str(compose_file), "-p", container_name, "up", "-d", "--no-build"],
+            compose_args,
             env=env,
             capture_output=True,
             text=True,
@@ -369,6 +429,142 @@ def cleanup() -> None:
     console.print("[dim]Note: Workspace and session data are preserved[/]")
     console.print(f"[dim]Agent workspace:[/] {repo_root / 'workspaces' / 'agent'}")
     console.print(f"[dim]Agent sessions:[/] {repo_root / '.pi-sessions' / 'sessions'}")
+
+
+# =============================================================================
+# Config subcommands
+# =============================================================================
+
+config_app = cyclopts.App(
+    name="config",
+    help="Manage pda configuration",
+)
+
+
+@config_app.command(name="add-path")
+def config_add_path(
+    local_path: Path,
+    container_path: Path | None = None,
+    *,
+    mode: Mode = "rw",
+    scope: Scope = "project",
+) -> None:
+    """Add a path mapping for container bind mounts.
+
+    Args:
+        local_path: Path on the host to map into the container
+        container_path: Path inside the container (default: /workspace/<basename>)
+        mode: 'rw' for read-write, 'ro' for read-only
+        scope: 'global' for all projects, 'project' for current project only
+    """
+    local_path = local_path.resolve()
+
+    if not local_path.exists():
+        console.print(f"[red]Error:[/] Path does not exist: {local_path}")
+        sys.exit(1)
+
+    # For project scope, get the current project
+    project_path = None
+    if scope == "project":
+        try:
+            _, project_path = _get_repo_info()
+        except SystemExit:
+            console.print("[red]Error:[/] Must be in a git repository for project-scoped paths")
+            sys.exit(1)
+
+    db = ConfigDB()
+    mapping_id = db.add_path(
+        local_path=local_path,
+        container_path=container_path,
+        mode=mode,
+        scope=scope,
+        project_path=project_path,
+    )
+
+    console.print(f"[green]✓ Added path mapping (ID: {mapping_id})[/]")
+    console.print(f"  Local: {local_path}")
+    console.print(f"  Container: {container_path or f'/workspace/{local_path.name}'}")
+    console.print(f"  Mode: {mode}")
+    console.print(f"  Scope: {scope}")
+
+
+@config_app.command(name="remove-path")
+def config_remove_path(mapping_id: int) -> None:
+    """Remove a path mapping by ID.
+
+    Args:
+        mapping_id: The ID of the mapping to remove (use 'list' to see IDs)
+    """
+    db = ConfigDB()
+
+    # Show what will be removed
+    mapping = db.get_path_by_id(mapping_id)
+    if mapping is None:
+        console.print(f"[red]Error:[/] No mapping found with ID {mapping_id}")
+        sys.exit(1)
+
+    console.print("[yellow]Removing path mapping:[/]")
+    console.print(f"  ID: {mapping.id}")
+    console.print(f"  Local: {mapping.local_path}")
+    console.print(f"  Container: {mapping.container_path}")
+
+    if db.remove_path(mapping_id):
+        console.print("[green]✓ Removed[/]")
+    else:
+        console.print("[red]Error:[/] Failed to remove mapping")
+
+
+@config_app.command(name="list")
+def config_list(
+    *,
+    scope: Scope | None = None,
+) -> None:
+    """List all path mappings.
+
+    Args:
+        scope: Filter by scope (global or project)
+    """
+    db = ConfigDB()
+
+    # For project scope filter, get current project
+    project_path = None
+    if scope == "project":
+        try:
+            _, project_path = _get_repo_info()
+        except SystemExit:
+            pass  # Will just show empty list
+
+    mappings = db.list_paths(scope=scope, project_path=project_path)
+
+    if not mappings:
+        console.print("[dim]No path mappings configured[/]")
+        console.print("[dim]Add one with: pda config add-path <local_path>[/]")
+        return
+
+    table = Table(title="Path Mappings")
+    table.add_column("ID", style="cyan", justify="right")
+    table.add_column("Local Path")
+    table.add_column("Container Path")
+    table.add_column("Mode", justify="center")
+    table.add_column("Scope", justify="center")
+
+    for m in mappings:
+        mode_style = "green" if m.mode == "rw" else "yellow"
+        scope_style = "blue" if m.scope == "global" else "dim"
+
+        table.add_row(
+            str(m.id),
+            str(m.local_path),
+            str(m.container_path) if m.container_path else "-",
+            f"[{mode_style}]{m.mode}[/{mode_style}]",
+            f"[{scope_style}]{m.scope}[/{scope_style}]",
+        )
+
+    console.print(table)
+
+
+# Register the config subcommand
+app.command(config_app)
 
 
 def main() -> None:
