@@ -444,11 +444,12 @@ config_app = cyclopts.App(
 
 @config_app.command(name="add-path")
 def config_add_path(
-    LOCAL_PATH: Annotated[Path, Parameter(name="LOCAL_PATH")],
-    CONTAINER_PATH: Annotated[Path | None, Parameter(name="CONTAINER_PATH")] = None,
+    LOCAL_PATH: Path,
+    CONTAINER_PATH: Path | None = None,
+    /,
     *,
     mode: Mode = "rw",
-    global_: Annotated[bool, Parameter(name="--global", negative="--no-global")] = False,
+    global_: Annotated[bool, Parameter(negative=False)] = False,
 ) -> None:
     """Add a path mapping for container bind mounts.
 
