@@ -7,9 +7,10 @@ import os
 import subprocess
 import sys
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 import cyclopts
+from cyclopts import Parameter
 from docker import DockerClient
 from docker.errors import NotFound
 from rich.console import Console
@@ -443,25 +444,28 @@ config_app = cyclopts.App(
 
 @config_app.command(name="add-path")
 def config_add_path(
-    local_path: Path,
-    container_path: Path | None = None,
+    LOCAL_PATH: Annotated[Path, Parameter(name="LOCAL_PATH")],
+    CONTAINER_PATH: Annotated[Path | None, Parameter(name="CONTAINER_PATH")] = None,
     *,
     mode: Mode = "rw",
-    scope: Scope = "project",
+    global_: Annotated[bool, Parameter(name="--global", negative="--no-global")] = False,
 ) -> None:
     """Add a path mapping for container bind mounts.
 
     Args:
-        local_path: Path on the host to map into the container
-        container_path: Path inside the container (default: /workspace/<basename>)
+        LOCAL_PATH: Path on the host to map into the container
+        CONTAINER_PATH: Path inside the container (default: /workspace/<basename>)
         mode: 'rw' for read-write, 'ro' for read-only
-        scope: 'global' for all projects, 'project' for current project only
+        --global: Make this mapping available to all projects (default: project-specific)
     """
-    local_path = local_path.resolve()
+    LOCAL_PATH = LOCAL_PATH.resolve()
 
-    if not local_path.exists():
-        console.print(f"[red]Error:[/] Path does not exist: {local_path}")
+    if not LOCAL_PATH.exists():
+        console.print(f"[red]Error:[/] Path does not exist: {LOCAL_PATH}")
         sys.exit(1)
+
+    # Determine scope from --global flag
+    scope: Scope = "global" if global_ else "project"
 
     # For project scope, get the current project
     project_path = None
@@ -474,16 +478,16 @@ def config_add_path(
 
     db = ConfigDB()
     mapping_id = db.add_path(
-        local_path=local_path,
-        container_path=container_path,
+        local_path=LOCAL_PATH,
+        container_path=CONTAINER_PATH,
         mode=mode,
         scope=scope,
         project_path=project_path,
     )
 
     console.print(f"[green]✓ Added path mapping (ID: {mapping_id})[/]")
-    console.print(f"  Local: {local_path}")
-    console.print(f"  Container: {container_path or f'/workspace/{local_path.name}'}")
+    console.print(f"  Local: {LOCAL_PATH}")
+    console.print(f"  Container: {CONTAINER_PATH or f'/workspace/{LOCAL_PATH.name}'}")
     console.print(f"  Mode: {mode}")
     console.print(f"  Scope: {scope}")
 
