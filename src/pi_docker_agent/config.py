@@ -30,6 +30,8 @@ class PathMapping:
 class ConfigDB:
     """SQLite-backed configuration database."""
 
+    SCHEMA_VERSION = 1
+
     def __init__(self, db_path: Path | None = None) -> None:
         """Initialize the config database.
 
@@ -43,7 +45,130 @@ class ConfigDB:
             db_path = data_dir / "config.db"
 
         self.db_path = db_path
-        self._init_db()
+        self._migrate()
+
+    def _get_version(self) -> int:
+        """Get current schema version."""
+        with sqlite3.connect(self.db_path) as conn:
+            try:
+                result = conn.execute("SELECT version FROM schema_version").fetchone()
+                return result[0] if result else 0
+            except sqlite3.OperationalError:
+                return 0
+
+    def _set_version(self, version: int) -> None:
+        """Set schema version."""
+        with sqlite3.connect(self.db_path) as conn:
+            conn.execute("DELETE FROM schema_version")
+            conn.execute("INSERT INTO schema_version (version) VALUES (?)", (version,))
+            conn.commit()
+
+    def _migrate(self) -> None:
+        """Run database migrations."""
+        current_version = self._get_version()
+
+        if current_version >= self.SCHEMA_VERSION:
+            return
+
+        # Migration 0 -> 1: Initial schema
+        if current_version < 1:
+            self._migrate_v0_to_v1()
+
+        self._set_version(self.SCHEMA_VERSION)
+
+    def _migrate_v0_to_v1(self) -> None:
+        """Migrate from v0 (no schema) to v1."""
+        with sqlite3.connect(self.db_path) as conn:
+            # Create schema version table
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS schema_version (
+                    version INTEGER PRIMARY KEY
+                )
+            """)
+
+            # Check if old path_mappings table exists without container_path_raw
+            cursor = conn.execute("""
+                SELECT name FROM sqlite_master
+                WHERE type='table' AND name='path_mappings'
+            """)
+            old_table_exists = cursor.fetchone() is not None
+
+            if old_table_exists:
+                # Check if container_path_raw column exists
+                cursor = conn.execute("PRAGMA table_info(path_mappings)")
+                columns = {row[1] for row in cursor.fetchall()}
+
+                if "container_path_raw" not in columns:
+                    # Need to migrate old table
+                    # Rename old table
+                    conn.execute("ALTER TABLE path_mappings RENAME TO path_mappings_old")
+
+                    # Create new table with all columns
+                    conn.execute("""
+                        CREATE TABLE path_mappings (
+                            id INTEGER PRIMARY KEY AUTOINCREMENT,
+                            local_path TEXT NOT NULL UNIQUE,
+                            container_path_raw TEXT,
+                            container_path TEXT,
+                            mode TEXT DEFAULT 'rw' CHECK (mode IN ('rw', 'ro')),
+                            scope TEXT DEFAULT 'project' CHECK (scope IN ('global', 'project')),
+                            project_path TEXT,
+                            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                        )
+                    """)
+
+                    # Copy data from old table, setting container_path_raw = container_path
+                    conn.execute("""
+                        INSERT INTO path_mappings
+                        (id, local_path, container_path_raw, container_path, mode, scope, project_path, created_at)
+                        SELECT
+                            id, local_path, container_path, container_path, mode, scope, project_path, created_at
+                        FROM path_mappings_old
+                    """)
+
+                    # Drop old table
+                    conn.execute("DROP TABLE path_mappings_old")
+
+                # Check if compose_overrides table exists
+                cursor = conn.execute("""
+                    SELECT name FROM sqlite_master
+                    WHERE type='table' AND name='compose_overrides'
+                """)
+                if cursor.fetchone() is None:
+                    conn.execute("""
+                        CREATE TABLE compose_overrides (
+                            project_path TEXT PRIMARY KEY,
+                            override_yaml TEXT NOT NULL,
+                            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                        )
+                    """)
+            else:
+                # Fresh database - create all tables
+                conn.execute("""
+                    CREATE TABLE path_mappings (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        local_path TEXT NOT NULL UNIQUE,
+                        container_path_raw TEXT,
+                        container_path TEXT,
+                        mode TEXT DEFAULT 'rw' CHECK (mode IN ('rw', 'ro')),
+                        scope TEXT DEFAULT 'project' CHECK (scope IN ('global', 'project')),
+                        project_path TEXT,
+                        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                    )
+                """)
+                conn.execute("""
+                    CREATE TABLE compose_overrides (
+                        project_path TEXT PRIMARY KEY,
+                        override_yaml TEXT NOT NULL,
+                        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                    )
+                """)
+
+            conn.commit()
+
+    def _init_db(self) -> None:
+        """Initialize the database schema (legacy, now handled by _migrate)."""
+        pass  # Migrations handle schema creation
 
     def _init_db(self) -> None:
         """Initialize the database schema."""
