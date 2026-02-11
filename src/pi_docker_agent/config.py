@@ -20,7 +20,8 @@ class PathMapping:
 
     id: int
     local_path: Path
-    container_path: Path | None
+    container_path_raw: str | None  # Original path with env vars
+    container_path: Path | None  # Resolved path
     mode: Mode
     scope: Scope
     created_at: datetime
@@ -51,6 +52,7 @@ class ConfigDB:
                 CREATE TABLE IF NOT EXISTS path_mappings (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     local_path TEXT NOT NULL UNIQUE,
+                    container_path_raw TEXT,
                     container_path TEXT,
                     mode TEXT DEFAULT 'rw' CHECK (mode IN ('rw', 'ro')),
                     scope TEXT DEFAULT 'project' CHECK (scope IN ('global', 'project')),
@@ -58,12 +60,36 @@ class ConfigDB:
                     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 )
             """)
+            # Table for storing generated compose override per project
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS compose_overrides (
+                    project_path TEXT PRIMARY KEY,
+                    override_yaml TEXT NOT NULL,
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
             conn.commit()
+
+    def _resolve_container_path(self, path_str: str) -> Path:
+        """Resolve environment variables in a container path string.
+
+        Args:
+            path_str: Path string that may contain env vars like $XDG_CONFIG_HOME
+
+        Returns:
+            Resolved Path
+        """
+        import os
+
+        # Expand environment variables
+        expanded = os.path.expandvars(path_str)
+        return Path(expanded)
 
     def add_path(
         self,
         local_path: Path,
         container_path: Path | None = None,
+        container_path_raw: str | None = None,
         mode: Mode = "rw",
         scope: Scope = "project",
         project_path: Path | None = None,
@@ -73,6 +99,7 @@ class ConfigDB:
         Args:
             local_path: Path on the host to map
             container_path: Path in container (None = auto-generate based on local_path name)
+            container_path_raw: Original path string with env vars (None = same as container_path)
             mode: 'rw' for read-write, 'ro' for read-only
             scope: 'global' or 'project'
             project_path: For project scope, the project root path
@@ -85,13 +112,23 @@ class ConfigDB:
         # Auto-generate container path if not provided
         if container_path is None:
             container_path = Path("/workspace") / local_path.name
+            container_path_raw = str(container_path)
+
+        # If raw path provided but no resolved path, resolve it
+        if container_path_raw and container_path is None:
+            container_path = self._resolve_container_path(container_path_raw)
+
+        # If no raw path provided, use the resolved path
+        if container_path_raw is None:
+            container_path_raw = str(container_path)
 
         with sqlite3.connect(self.db_path) as conn:
             cursor = conn.execute(
                 """
-                INSERT INTO path_mappings (local_path, container_path, mode, scope, project_path)
-                VALUES (?, ?, ?, ?, ?)
+                INSERT INTO path_mappings (local_path, container_path_raw, container_path, mode, scope, project_path)
+                VALUES (?, ?, ?, ?, ?, ?)
                 ON CONFLICT(local_path) DO UPDATE SET
+                    container_path_raw = excluded.container_path_raw,
                     container_path = excluded.container_path,
                     mode = excluded.mode,
                     scope = excluded.scope,
@@ -99,6 +136,7 @@ class ConfigDB:
                 """,
                 (
                     str(local_path),
+                    container_path_raw,
                     str(container_path),
                     mode,
                     scope,
@@ -139,7 +177,7 @@ class ConfigDB:
         Returns:
             List of path mappings
         """
-        query = "SELECT id, local_path, container_path, mode, scope, created_at FROM path_mappings"
+        query = "SELECT id, local_path, container_path_raw, container_path, mode, scope, created_at FROM path_mappings"
         params: list[str | None] = []
 
         conditions = []
@@ -163,6 +201,7 @@ class ConfigDB:
             PathMapping(
                 id=row["id"],
                 local_path=Path(row["local_path"]),
+                container_path_raw=row["container_path_raw"],
                 container_path=Path(row["container_path"]) if row["container_path"] else None,
                 mode=row["mode"],  # type: ignore
                 scope=row["scope"],  # type: ignore
@@ -186,6 +225,42 @@ class ConfigDB:
         project_paths = self.list_paths(scope="project", project_path=project_path)
         return global_paths + project_paths
 
+    def store_compose_override(self, project_path: Path, override_yaml: str) -> None:
+        """Store the compose override YAML for a project.
+
+        Args:
+            project_path: The project root path
+            override_yaml: The YAML content to store
+        """
+        with sqlite3.connect(self.db_path) as conn:
+            conn.execute(
+                """
+                INSERT INTO compose_overrides (project_path, override_yaml, updated_at)
+                VALUES (?, ?, CURRENT_TIMESTAMP)
+                ON CONFLICT(project_path) DO UPDATE SET
+                    override_yaml = excluded.override_yaml,
+                    updated_at = CURRENT_TIMESTAMP
+                """,
+                (str(project_path), override_yaml),
+            )
+            conn.commit()
+
+    def get_compose_override(self, project_path: Path) -> str | None:
+        """Get the stored compose override YAML for a project.
+
+        Args:
+            project_path: The project root path
+
+        Returns:
+            The YAML content or None if not found
+        """
+        with sqlite3.connect(self.db_path) as conn:
+            row = conn.execute(
+                "SELECT override_yaml FROM compose_overrides WHERE project_path = ?",
+                (str(project_path),),
+            ).fetchone()
+            return row[0] if row else None
+
     def get_path_by_id(self, mapping_id: int) -> PathMapping | None:
         """Get a single path mapping by ID.
 
@@ -198,7 +273,7 @@ class ConfigDB:
         with sqlite3.connect(self.db_path) as conn:
             conn.row_factory = sqlite3.Row
             row = conn.execute(
-                """SELECT id, local_path, container_path, mode, scope, created_at
+                """SELECT id, local_path, container_path_raw, container_path, mode, scope, created_at
                    FROM path_mappings WHERE id = ?""",
                 (mapping_id,),
             ).fetchone()
@@ -209,6 +284,7 @@ class ConfigDB:
         return PathMapping(
             id=row["id"],
             local_path=Path(row["local_path"]),
+            container_path_raw=row["container_path_raw"],
             container_path=Path(row["container_path"]) if row["container_path"] else None,
             mode=row["mode"],  # type: ignore
             scope=row["scope"],  # type: ignore

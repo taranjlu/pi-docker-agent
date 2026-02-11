@@ -457,6 +457,15 @@ def connect() -> None:
             console.print("[yellow]Container exists but is stopped, starting...[/]")
             container = client.containers.get(container_name)
             container.start()
+            # Regenerate override file for next time
+            if path_mappings:
+                workspace_dir = repo_root / "workspaces" / "agent"
+                workspace_dir.mkdir(parents=True, exist_ok=True)
+                override_content = _generate_compose_overrides(path_mappings, repo_root)
+                if override_content:
+                    db.store_compose_override(repo_root, override_content)
+                    override_file = workspace_dir / "docker-compose.override.yml"
+                    override_file.write_text(override_content)
     else:
         console.print("[yellow]Creating new container...[/]")
 
@@ -470,12 +479,14 @@ def connect() -> None:
             console.print(f"[red]Error:[/] Compose file not found: {compose_file}")
             sys.exit(1)
 
-        # Generate override file for path mappings if needed
+        # Generate override for path mappings if needed
         compose_args = ["docker", "compose", "-f", str(compose_file)]
 
         if path_mappings:
             override_content = _generate_compose_overrides(path_mappings, repo_root)
             if override_content:
+                # Store in DB and write to temp file
+                db.store_compose_override(repo_root, override_content)
                 override_file = workspace_dir / "docker-compose.override.yml"
                 override_file.write_text(override_content)
                 compose_args.extend(["-f", str(override_file)])
@@ -579,7 +590,7 @@ config_app = cyclopts.App(
 @config_app.command(name="add-path")
 def config_add_path(
     LOCAL_PATH: Path,
-    CONTAINER_PATH: Path | None = None,
+    CONTAINER_PATH: str | None = None,
     /,
     *,
     mode: Mode = "rw",
@@ -613,10 +624,15 @@ def config_add_path(
             console.print("[red]Error:[/] Must be in a git repository for project-scoped paths")
             sys.exit(1)
 
+    # Store raw container path and resolve it
+    container_path_raw = CONTAINER_PATH or f"/workspace/{LOCAL_PATH.name}"
+    container_path_resolved = Path(os.path.expandvars(container_path_raw))
+
     db = ConfigDB()
     mapping_id = db.add_path(
         local_path=LOCAL_PATH,
-        container_path=CONTAINER_PATH,
+        container_path=container_path_resolved,
+        container_path_raw=container_path_raw,
         mode=mode,
         scope=scope,
         project_path=project_path,
@@ -624,7 +640,10 @@ def config_add_path(
 
     console.print(f"[green]✓ Added path mapping (ID: {mapping_id})[/]")
     console.print(f"  Local: {LOCAL_PATH}")
-    console.print(f"  Container: {CONTAINER_PATH or f'/workspace/{LOCAL_PATH.name}'}")
+    if container_path_raw != str(container_path_resolved):
+        console.print(f"  Container: {container_path_raw} ({container_path_resolved})")
+    else:
+        console.print(f"  Container: {container_path_raw}")
     console.print(f"  Mode: {mode}")
     console.print(f"  Scope: {scope}")
 
@@ -718,8 +737,8 @@ def config_list(
 
     table = Table(title="Path Mappings")
     table.add_column("ID", style="cyan", justify="right")
-    table.add_column("Local Path")
-    table.add_column("Container Path")
+    table.add_column("Local Path", overflow="fold")
+    table.add_column("Container Path", overflow="fold")
     table.add_column("Mode", justify="center")
     table.add_column("Scope", justify="center")
 
@@ -727,10 +746,19 @@ def config_list(
         mode_style = "green" if m.mode == "rw" else "yellow"
         scope_style = "blue" if m.scope == "global" else "dim"
 
+        # Show raw path, and resolved in parens if different
+        if m.container_path_raw and m.container_path:
+            if m.container_path_raw != str(m.container_path):
+                container_display = f"{m.container_path_raw} ({m.container_path})"
+            else:
+                container_display = m.container_path_raw
+        else:
+            container_display = str(m.container_path) if m.container_path else "-"
+
         table.add_row(
             str(m.id),
             str(m.local_path),
-            str(m.container_path) if m.container_path else "-",
+            container_display,
             f"[{mode_style}]{m.mode}[/{mode_style}]",
             f"[{scope_style}]{m.scope}[/{scope_style}]",
         )
