@@ -8,6 +8,7 @@ dependencies = [
     "cyclopts>=4.5.1",
     "docker>=7.1.0",
     "platformdirs>=4.0",
+    "pydantic>=2.0",
     "rich>=14.3.2",
 ]
 

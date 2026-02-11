@@ -665,19 +665,26 @@ def config_add_path(
             console.print("[red]Error:[/] Must be in a git repository for project-scoped paths")
             sys.exit(1)
 
+    db = ConfigDB()
+    
     # Store container path
     container_path_raw = CONTAINER_PATH or f"/workspace/{LOCAL_PATH.name}"
     
-    # Resolve env vars that we know about (for display/validation)
-    container_path_resolved, unresolved_vars = resolve_container_path(container_path_raw)
+    # Look up image schema for env var resolution
+    image = db.get_docker_image(project_path)
+    schema = db.get_image_schema(image)
+    
+    # Resolve env vars using schema if available
+    container_path_resolved, unresolved_vars = resolve_container_path(
+        container_path_raw, schema=schema
+    )
     if unresolved_vars:
         console.print(f"[yellow]Warning:[/] Unknown environment variable(s) in path: {', '.join(unresolved_vars)}")
+        console.print(f"[dim]  Import schema with 'pda config import-image-schema {image}'[/]")
         console.print(f"[dim]  The path will be resolved at container runtime[/]")
     
     # Use resolved path for storage (if fully resolved), otherwise raw
     container_path_for_storage = container_path_resolved if not unresolved_vars else container_path_raw
-
-    db = ConfigDB()
     
     # Check if this would override existing mappings (global or project)
     if scope == "project":
@@ -882,6 +889,104 @@ def config_list_image_env() -> None:
     except FileNotFoundError:
         console.print("[red]Error:[/] Docker not found in PATH")
         sys.exit(1)
+
+
+@config_app.command(name="import-image-schema")
+def config_import_image_schema(
+    image: str | None = None,
+    /,
+) -> None:
+    """Import environment variable schema from a Docker image.
+    
+    Inspects the image and stores its environment variables in the database
+    for use in path resolution.
+    
+    Args:
+        image: Docker image name (default: use configured image)
+    """
+    db = ConfigDB()
+    
+    # Get image name
+    if image is None:
+        project_path = None
+        try:
+            _, project_path = _get_repo_info()
+        except SystemExit:
+            pass
+        image = db.get_docker_image(project_path)
+    
+    console.print(f"[bold]Importing schema from:[/] {image}")
+    
+    # Inspect image
+    try:
+        import subprocess
+        result = subprocess.run(
+            ["docker", "inspect", "--format", "{{json .Config.Env}}", image],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        import json
+        from pi_docker_agent.config import ImageEnvSchema, ImageEnvVar
+        
+        env_list = json.loads(result.stdout)
+        
+        # Build schema
+        schema = ImageEnvSchema(image_name=image)
+        
+        for env in sorted(env_list):
+            if "=" in env:
+                key, value = env.split("=", 1)
+                # Check if value references other vars
+                if "$" in value:
+                    schema.vars[key] = ImageEnvVar(
+                        name=key,
+                        derived_from=value,
+                    )
+                else:
+                    schema.vars[key] = ImageEnvVar(
+                        name=key,
+                        default_value=value,
+                    )
+        
+        # Store schema
+        db.store_image_schema(image, schema)
+        
+        console.print(f"[green]✓ Stored schema for {image}[/]")
+        console.print(f"  Variables: {len(schema.vars)}")
+        
+        # Show resolved vars
+        resolved = schema.get_resolved_vars()
+        if resolved:
+            console.print()
+            console.print("[dim]Resolved paths:[/]")
+            for key in sorted(resolved.keys())[:5]:  # Show first 5
+                console.print(f"  {key}={resolved[key]}")
+            if len(resolved) > 5:
+                console.print(f"  ... and {len(resolved) - 5} more")
+                
+    except subprocess.CalledProcessError as e:
+        console.print(f"[red]Error:[/] Could not inspect image: {e.stderr.strip()}")
+        sys.exit(1)
+    except FileNotFoundError:
+        console.print("[red]Error:[/] Docker not found in PATH")
+        sys.exit(1)
+
+
+@config_app.command(name="list-image-schemas")
+def config_list_image_schemas() -> None:
+    """List stored image environment schemas."""
+    db = ConfigDB()
+    schemas = db.list_image_schemas()
+    
+    if not schemas:
+        console.print("[dim]No image schemas stored[/]")
+        console.print("[dim]Use 'pda config import-image-schema <image>' to import[/]")
+        return
+    
+    console.print("[bold]Stored image schemas:[/]")
+    for image_name, version in schemas:
+        console.print(f"  {image_name} (schema v{version})")
 
 
 @config_app.command(name="set")

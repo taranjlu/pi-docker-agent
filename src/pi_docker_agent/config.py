@@ -2,65 +2,97 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Literal
 
+from pydantic import BaseModel, Field
+
 from platformdirs import user_data_dir
 
 Mode = Literal["rw", "ro"]
 Scope = Literal["global", "project"]
 
-# Known environment variables defined in the pi-coding-agent Docker image
-# These are used to resolve container paths on the host for display/validation
-CONTAINER_ENV_DEFAULTS = {
-    "HOME": "/home/pi",
-    "USER": "pi",
-}
 
-# Derived env vars that depend on other vars
-CONTAINER_ENV_DERIVED = {
-    "XDG_CONFIG_HOME": "${HOME}/.config",
-    "XDG_DATA_HOME": "${HOME}/.local/share",
-    "XDG_CACHE_HOME": "${HOME}/.cache",
-    "GIT_CONFIG_GLOBAL": "${XDG_CONFIG_HOME}/git/config",
-    "PI_CODING_AGENT_DIR": "${XDG_CONFIG_HOME}/pi/agent",
-}
+class ImageEnvVar(BaseModel):
+    """Definition of an environment variable in a Docker image."""
+    name: str
+    default_value: str | None = None
+    derived_from: str | None = None
+    description: str | None = None
 
 
-def resolve_container_path(path: str, warn_on_unresolved: bool = True) -> tuple[str, list[str]]:
+class ImageEnvSchema(BaseModel):
+    """Schema defining environment variables available in a Docker image."""
+    image_name: str
+    version: str = "1.0.0"  # Schema version for migrations
+    vars: dict[str, ImageEnvVar] = Field(default_factory=dict)
+    
+    def get_resolved_vars(self) -> dict[str, str]:
+        """Get all vars with their fully resolved values."""
+        resolved: dict[str, str] = {}
+        
+        # First pass: vars with default values (not derived)
+        for name, var in self.vars.items():
+            if var.default_value and not var.derived_from:
+                resolved[name] = var.default_value
+        
+        # Second pass: derived vars (may reference other vars)
+        changed = True
+        while changed:
+            changed = False
+            for name, var in self.vars.items():
+                if name in resolved:
+                    continue
+                if var.derived_from:
+                    # Try to resolve the template
+                    value = var.derived_from
+                    for var_name, var_value in resolved.items():
+                        value = value.replace(f"${{{var_name}}}", var_value)
+                        value = value.replace(f"${var_name}", var_value)
+                    # If fully resolved (no $ left), add it
+                    if "$" not in value:
+                        resolved[name] = value
+                        changed = True
+        
+        return resolved
+
+
+
+
+
+
+
+def resolve_container_path(
+    path: str,
+    schema: ImageEnvSchema | None = None,
+    warn_on_unresolved: bool = True,
+) -> tuple[str, list[str]]:
     """Resolve a container path with known environment variables.
     
     Args:
         path: The path potentially containing env var references
+        schema: Optional ImageEnvSchema to use for resolution
         warn_on_unresolved: Whether to collect warnings for unresolved vars
         
     Returns:
         Tuple of (resolved_path, list_of_warnings)
     """
-    import os
     import re
     
     warnings = []
-    resolved = path
     
-    # Build the full env dict
-    env = {**CONTAINER_ENV_DEFAULTS}
+    # Get resolved env vars from schema or empty dict
+    if schema:
+        env = schema.get_resolved_vars()
+    else:
+        env = {}
     
-    # Resolve derived vars (they may reference base vars)
-    for var, value in CONTAINER_ENV_DERIVED.items():
-        # Expand any ${VAR} or $VAR references in the value
-        expanded = value
-        for v, val in env.items():
-            expanded = expanded.replace(f"${{{v}}}", val)
-            expanded = expanded.replace(f"${v}", val)
-        env[var] = expanded
-    
-    # Now resolve the path
     # Pattern matches $VAR or ${VAR}
-    pattern = re.compile(r'\$\{(\w+)\}|\$(\w+)')
+    pattern = re.compile(r'\$\{([^}]+)\}|\$([A-Za-z_][A-Za-z0-9_]*)')
     
     def replace_var(match):
         var_name = match.group(1) or match.group(2)
@@ -90,7 +122,7 @@ class PathMapping:
 class ConfigDB:
     """SQLite-backed configuration database."""
 
-    SCHEMA_VERSION = 2
+    SCHEMA_VERSION = 3
 
     def __init__(self, db_path: Path | None = None) -> None:
         """Initialize the config database.
@@ -137,6 +169,10 @@ class ConfigDB:
         # Migration 1 -> 2: Add settings table
         if current_version < 2:
             self._migrate_v1_to_v2()
+
+        # Migration 2 -> 3: Add image_schemas table
+        if current_version < 3:
+            self._migrate_v2_to_v3()
 
         self._set_version(self.SCHEMA_VERSION)
 
@@ -364,6 +400,19 @@ CREATE TABLE schema_history (
             """)
             conn.commit()
 
+    def _migrate_v2_to_v3(self) -> None:
+        """Migrate from v2 to v3: Add image_schemas table."""
+        with sqlite3.connect(self.db_path) as conn:
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS image_schemas (
+                    image_name TEXT PRIMARY KEY,
+                    schema_json TEXT NOT NULL,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
+            conn.commit()
+
     def _init_db(self) -> None:
         """Initialize the database schema."""
         with sqlite3.connect(self.db_path) as conn:
@@ -396,6 +445,15 @@ CREATE TABLE schema_history (
                     value TEXT NOT NULL,
                     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                     PRIMARY KEY (key, scope, project_path)
+                )
+            """)
+            # Table for image environment schemas
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS image_schemas (
+                    image_name TEXT PRIMARY KEY,
+                    schema_json TEXT NOT NULL,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 )
             """)
             conn.commit()
@@ -713,3 +771,52 @@ CREATE TABLE schema_history (
                 return project_image
         # Fall back to global
         return self.get_setting("docker_image", scope="global") or default
+
+    def store_image_schema(self, image_name: str, schema: ImageEnvSchema) -> None:
+        """Store the environment schema for a Docker image.
+        
+        Args:
+            image_name: The Docker image name
+            schema: The ImageEnvSchema to store
+        """
+        with sqlite3.connect(self.db_path) as conn:
+            conn.execute(
+                """INSERT INTO image_schemas (image_name, schema_json, updated_at)
+                   VALUES (?, ?, CURRENT_TIMESTAMP)
+                   ON CONFLICT(image_name) DO UPDATE SET
+                       schema_json = excluded.schema_json,
+                       updated_at = CURRENT_TIMESTAMP""",
+                (image_name, schema.model_dump_json()),
+            )
+            conn.commit()
+
+    def get_image_schema(self, image_name: str) -> ImageEnvSchema | None:
+        """Get the stored environment schema for a Docker image.
+        
+        Args:
+            image_name: The Docker image name
+            
+        Returns:
+            The ImageEnvSchema or None if not found
+        """
+        with sqlite3.connect(self.db_path) as conn:
+            row = conn.execute(
+                "SELECT schema_json FROM image_schemas WHERE image_name = ?",
+                (image_name,),
+            ).fetchone()
+            if row:
+                return ImageEnvSchema.model_validate_json(row[0])
+            return None
+
+    def list_image_schemas(self) -> list[tuple[str, str]]:
+        """List all stored image schemas.
+        
+        Returns:
+            List of (image_name, version) tuples
+        """
+        with sqlite3.connect(self.db_path) as conn:
+            rows = conn.execute(
+                """SELECT image_name, json_extract(schema_json, '$.version') as version
+                   FROM image_schemas ORDER BY image_name"""
+            ).fetchall()
+            return [(row[0], row[1]) for row in rows]
