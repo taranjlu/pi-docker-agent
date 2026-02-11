@@ -630,17 +630,21 @@ def config_add_path(
 
     db = ConfigDB()
     
-    # Check if this would override an existing global mapping
+    # Check if this would override existing mappings (global or project)
     if scope == "project":
-        existing_global = None
-        for gm in db.list_paths(scope="global"):
-            gm_container = str(gm.container_path) if gm.container_path else f"/workspace/{gm.local_path.name}"
-            if gm_container == str(container_path_resolved):
-                existing_global = gm
-                break
-        if existing_global:
-            console.print(f"[yellow]Warning:[/] This project mapping will override the global mapping:")
-            console.print(f"  Global: {existing_global.local_path} -> {gm_container}")
+        overridden = []
+        for m in db.list_paths(scope="global"):
+            m_container = str(m.container_path) if m.container_path else f"/workspace/{m.local_path.name}"
+            if m_container == str(container_path_resolved):
+                overridden.append((m.id, m.local_path, m.scope))
+        for m in db.list_paths(scope="project", project_path=project_path):
+            m_container = str(m.container_path) if m.container_path else f"/workspace/{m.local_path.name}"
+            if m_container == str(container_path_resolved):
+                overridden.append((m.id, m.local_path, m.scope))
+        if overridden:
+            console.print(f"[yellow]Warning:[/] This project mapping will override existing mapping(s):")
+            for mid, mpath, mscope in overridden:
+                console.print(f"  ID {mid} [{mscope}]: {mpath}")
     
     mapping_id = db.add_path(
         local_path=LOCAL_PATH,
@@ -750,10 +754,8 @@ def _get_override_indicator(mapping, global_mappings: list, project_mappings: li
             return "OVERRIDE"
         return ""
     else:
-        # This is not the newest - it's overridden
-        if mapping.scope == "global" and newest.scope == "project":
-            return "overridden"
-        return ""
+        # This is not the newest - it's overridden by the newer one
+        return "overridden"
 
 
 @config_app.command(name="list")
