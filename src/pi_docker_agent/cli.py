@@ -142,10 +142,14 @@ def _path_is_mapped(path_mappings: list, container_path: str | Path) -> bool:
     Returns:
         True if the path is mapped, False otherwise
     """
-    container_path_str = str(container_path)
+    container_path_str = str(container_path).rstrip("/")
     for m in path_mappings:
-        mapped_path = str(m.container_path) if m.container_path else f"/workspace/{m.local_path.name}"
-        if mapped_path == container_path_str or mapped_path.rstrip("/") == container_path_str.rstrip("/"):
+        mapped_path = str(m.container_path).rstrip("/") if m.container_path else f"/workspace/{m.local_path.name}"
+        # Exact match
+        if mapped_path == container_path_str:
+            return True
+        # Check if parent directory is mapped (e.g., /home/pi/.config/pi/agent covers /home/pi/.config/pi/agent/auth.json)
+        if container_path_str.startswith(mapped_path + "/"):
             return True
     return False
 
@@ -417,26 +421,30 @@ def connect() -> None:
             console.print(f"  [dim]{m.local_path} -> {m.container_path or f'/workspace/{m.local_path.name}'}{mode_str}[/]")
 
     # Validate required paths are mapped
-    pi_agent_config_mapped = _path_is_mapped(path_mappings, "/home/pi/.config/pi/agent")
-    auth_available = bool(_load_auth_env_vars())
+    pi_agent_dir_mapped = _path_is_mapped(path_mappings, "/home/pi/.config/pi/agent")
+    auth_mapped = _path_is_mapped(path_mappings, "/home/pi/.config/pi/agent/auth.json")
 
-    if not pi_agent_config_mapped:
+    if not pi_agent_dir_mapped:
         console.print()
-        console.print("[red]Error:[/] Pi agent config path not mapped")
-        console.print("[dim]Required:[/] ~/.config/pi/agent -> /home/pi/.config/pi/agent")
+        console.print("[red]Error:[/] Pi agent config directory not mapped")
+        console.print("[dim]Required:[/] A path must be mapped to /home/pi/.config/pi/agent")
         console.print()
-        console.print("[yellow]Add the mapping:[/]")
+        console.print("[yellow]Add the mapping (can be global or project-specific):[/]")
         console.print("  pda config add-path ~/.config/pi/agent /home/pi/.config/pi/agent --mode ro")
+        console.print("  pda config add-path ~/.config/pi/agent /home/pi/.config/pi/agent --mode ro --global")
         console.print()
         sys.exit(1)
 
-    if not auth_available:
+    if not auth_mapped:
         console.print()
-        console.print("[red]Error:[/] No API authentication configured")
-        console.print("[dim]Required:[/] OPENROUTER_API_KEY, OPENAI_API_KEY, ANTHROPIC_API_KEY, or GEMINI_API_KEY")
+        console.print("[red]Error:[/] Pi agent auth file not mapped")
+        console.print("[dim]Required:[/] auth.json must be available at /home/pi/.config/pi/agent/auth.json")
         console.print()
-        console.print("[yellow]Set one of these environment variables, or add to:[/]")
-        console.print("  ~/.config/pi/agent/auth.json")
+        console.print("[yellow]This is typically included when mapping the config directory:[/]")
+        console.print("  pda config add-path ~/.config/pi/agent /home/pi/.config/pi/agent --mode ro")
+        console.print()
+        console.print("[yellow]Or map just the auth file:[/]")
+        console.print("  pda config add-path ~/.config/pi/agent/auth.json /home/pi/.config/pi/agent/auth.json --mode ro")
         console.print()
         sys.exit(1)
 
