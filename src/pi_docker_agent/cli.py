@@ -421,45 +421,34 @@ def connect() -> None:
             console.print(f"  [dim]{m.local_path} -> {m.container_path or f'/workspace/{m.local_path.name}'}{mode_str}[/]")
 
     # Validate required paths are mapped
+    # Either: full config dir, OR both auth.json AND sessions
     pi_agent_dir_mapped = _path_is_mapped(path_mappings, "/home/pi/.config/pi/agent")
     auth_mapped = _path_is_mapped(path_mappings, "/home/pi/.config/pi/agent/auth.json")
+    sessions_mapped = _path_is_mapped(path_mappings, "/home/pi/.config/pi/agent/sessions")
 
-    if not pi_agent_dir_mapped:
+    if not pi_agent_dir_mapped and not (auth_mapped and sessions_mapped):
         console.print()
-        console.print("[red]Error:[/] Pi agent config directory not mapped")
-        console.print("[dim]Required:[/] A path must be mapped to /home/pi/.config/pi/agent")
+        console.print("[red]Error:[/] Required pi agent paths not mapped")
         console.print()
-        console.print("[yellow]Add the mapping (can be global or project-specific):[/]")
-        console.print("  pda config add-path ~/.config/pi/agent /home/pi/.config/pi/agent --mode ro")
-        console.print("  pda config add-path ~/.config/pi/agent /home/pi/.config/pi/agent --mode ro --global")
-        console.print()
-        sys.exit(1)
-
-    if not auth_mapped:
-        console.print()
-        console.print("[red]Error:[/] Pi agent auth file not mapped")
-        console.print("[dim]Required:[/] auth.json must be available at /home/pi/.config/pi/agent/auth.json")
-        console.print()
-        console.print("[yellow]This is typically included when mapping the config directory:[/]")
+        console.print("[dim]Option 1: Map the entire config directory[/]")
         console.print("  pda config add-path ~/.config/pi/agent /home/pi/.config/pi/agent --mode ro")
         console.print()
-        console.print("[yellow]Or map just the auth file:[/]")
+        console.print("[dim]Option 2: Map auth and sessions separately[/]")
         console.print("  pda config add-path ~/.config/pi/agent/auth.json /home/pi/.config/pi/agent/auth.json --mode ro")
+        console.print("  pda config add-path ~/.config/pi/agent/sessions /home/pi/.config/pi/agent/sessions --mode ro")
         console.print()
         sys.exit(1)
 
     # Warn about APPEND_SYSTEM.md
     append_system_mapped = _path_is_mapped(path_mappings, "/home/pi/.config/pi/agent/APPEND_SYSTEM.md")
     if not append_system_mapped:
-        host_config = _get_host_agent_config_path()
-        if host_config and (host_config / "APPEND_SYSTEM.md").exists():
-            console.print()
-            console.print("[yellow]Warning:[/] APPEND_SYSTEM.md is not mapped")
-            console.print("[dim]Your custom system instructions won't be available in the container[/]")
-            console.print()
-            console.print("[dim]To add it:[/]")
-            console.print("  pda config add-path ~/.config/pi/agent/APPEND_SYSTEM.md /home/pi/.config/pi/agent/APPEND_SYSTEM.md --mode ro")
-            console.print()
+        console.print()
+        console.print("[yellow]Warning:[/] APPEND_SYSTEM.md is not mapped")
+        console.print("[dim]Expected at:[/] /home/pi/.config/pi/agent/APPEND_SYSTEM.md")
+        console.print()
+        console.print("[dim]To add it:[/]")
+        console.print("  pda config add-path ~/.config/pi/agent/APPEND_SYSTEM.md /home/pi/.config/pi/agent/APPEND_SYSTEM.md --mode ro")
+        console.print()
 
     if _container_exists(client, container_name):
         if _is_container_running(client, container_name):
