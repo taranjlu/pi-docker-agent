@@ -823,27 +823,137 @@ def _get_override_indicator(mapping, global_mappings: list, project_mappings: li
         return "overridden"
 
 
-@config_app.command(name="env")
-def config_env() -> None:
-    """Show known container environment variables used for path resolution."""
-    from pi_docker_agent.config import CONTAINER_ENV_DEFAULTS, CONTAINER_ENV_DERIVED
+@config_app.command(name="list-image-env")
+def config_list_image_env() -> None:
+    """Show environment variables from the configured Docker image."""
+    db = ConfigDB()
     
-    console.print("[bold]Known container environment variables:[/]")
+    # Get project path if in a repo
+    project_path = None
+    try:
+        _, project_path = _get_repo_info()
+    except SystemExit:
+        pass
+    
+    image = db.get_docker_image(project_path)
+    console.print(f"[bold]Docker image:[/] {image}")
     console.print()
-    console.print("[dim]Base variables:[/]")
-    for var, value in CONTAINER_ENV_DEFAULTS.items():
-        console.print(f"  {var}={value}")
-    console.print()
-    console.print("[dim]Derived variables (computed from base):[/]")
-    for var, value in CONTAINER_ENV_DERIVED.items():
-        # Show the expanded value too
-        expanded, _ = resolve_container_path(value, warn_on_unresolved=False)
-        if expanded != value:
-            console.print(f"  {var}={value} ({expanded})")
-        else:
-            console.print(f"  {var}={value}")
-    console.print()
-    console.print("[dim]Note: Unknown variables will be resolved at container runtime[/]")
+    
+    # Try to get env vars from the image using docker inspect
+    try:
+        import subprocess
+        result = subprocess.run(
+            ["docker", "inspect", "--format", "{{json .Config.Env}}", image],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        import json
+        env_list = json.loads(result.stdout)
+        
+        console.print("[dim]Environment variables from image:[/]")
+        env_vars = {}
+        for env in sorted(env_list):
+            if "=" in env:
+                key, value = env.split("=", 1)
+                env_vars[key] = value
+                console.print(f"  {key}={value}")
+        
+        # Also show derived values for XDG paths if available
+        if "HOME" in env_vars:
+            home = env_vars["HOME"]
+            console.print()
+            console.print("[dim]Common derived paths:[/]")
+            xdg_config = env_vars.get("XDG_CONFIG_HOME", f"{home}/.config")
+            xdg_data = env_vars.get("XDG_DATA_HOME", f"{home}/.local/share")
+            xdg_cache = env_vars.get("XDG_CACHE_HOME", f"{home}/.cache")
+            console.print(f"  XDG_CONFIG_HOME={xdg_config}")
+            console.print(f"  XDG_DATA_HOME={xdg_data}")
+            console.print(f"  XDG_CACHE_HOME={xdg_cache}")
+            
+    except subprocess.CalledProcessError as e:
+        console.print(f"[yellow]Warning:[/] Could not inspect image: {e.stderr}")
+        console.print("[dim]Using fallback environment variables:[/]")
+        from pi_docker_agent.config import CONTAINER_ENV_DEFAULTS, CONTAINER_ENV_DERIVED
+        for var, value in {**CONTAINER_ENV_DEFAULTS, **CONTAINER_ENV_DERIVED}.items():
+            expanded, _ = resolve_container_path(value, warn_on_unresolved=False)
+            if expanded != value:
+                console.print(f"  {var}={value} ({expanded})")
+            else:
+                console.print(f"  {var}={value}")
+    except FileNotFoundError:
+        console.print("[yellow]Warning:[/] Docker not found in PATH")
+        console.print("[dim]Using fallback environment variables:[/]")
+        from pi_docker_agent.config import CONTAINER_ENV_DEFAULTS, CONTAINER_ENV_DERIVED
+        for var, value in {**CONTAINER_ENV_DEFAULTS, **CONTAINER_ENV_DERIVED}.items():
+            expanded, _ = resolve_container_path(value, warn_on_unresolved=False)
+            if expanded != value:
+                console.print(f"  {var}={value} ({expanded})")
+            else:
+                console.print(f"  {var}={value}")
+
+
+@config_app.command(name="set-image")
+def config_set_image(
+    image: str,
+    /,
+    *,
+    global_: Annotated[bool, Parameter(name="--global", negative=False)] = False,
+) -> None:
+    """Set the Docker image to use for containers.
+
+    Args:
+        image: The Docker image name (e.g., ghcr.io/mariozechner/pi-coding-agent:latest)
+        --global: Set globally (default: project-specific)
+    """
+    db = ConfigDB()
+    
+    scope: Scope = "global" if global_ else "project"
+    project_path = None
+    
+    if scope == "project":
+        try:
+            _, project_path = _get_repo_info()
+        except SystemExit:
+            console.print("[red]Error:[/] Must be in a git repository for project-scoped settings")
+            sys.exit(1)
+    
+    db.set_setting("docker_image", image, scope=scope, project_path=project_path)
+    
+    if scope == "global":
+        console.print(f"[green]✓ Set global Docker image:[/] {image}")
+    else:
+        console.print(f"[green]✓ Set project Docker image:[/] {image}")
+
+
+@config_app.command(name="get-image")
+def config_get_image() -> None:
+    """Show the Docker image that will be used (checks project, then global)."""
+    db = ConfigDB()
+    
+    project_path = None
+    try:
+        _, project_path = _get_repo_info()
+    except SystemExit:
+        pass
+    
+    # Check if there's a project override
+    if project_path:
+        project_image = db.get_setting("docker_image", scope="project", project_path=project_path)
+        if project_image:
+            global_image = db.get_setting("docker_image", scope="global") or "ghcr.io/mariozechner/pi-coding-agent:latest"
+            console.print(f"[bold]Project image:[/] {project_image}")
+            if project_image != global_image:
+                console.print(f"[dim](overrides global: {global_image})[/]")
+            return
+    
+    # Show global/default
+    global_image = db.get_setting("docker_image", scope="global")
+    if global_image:
+        console.print(f"[bold]Global image:[/] {global_image}")
+    else:
+        console.print(f"[bold]Default image:[/] ghcr.io/mariozechner/pi-coding-agent:latest")
+        console.print("[dim]Use 'pda config set-image <image>' to configure[/]")
 
 
 @config_app.command(name="list")

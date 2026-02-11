@@ -90,7 +90,7 @@ class PathMapping:
 class ConfigDB:
     """SQLite-backed configuration database."""
 
-    SCHEMA_VERSION = 1
+    SCHEMA_VERSION = 2
 
     def __init__(self, db_path: Path | None = None) -> None:
         """Initialize the config database.
@@ -133,6 +133,10 @@ class ConfigDB:
         # Migration 0 -> 1: Initial schema
         if current_version < 1:
             self._migrate_v0_to_v1()
+
+        # Migration 1 -> 2: Add settings table
+        if current_version < 2:
+            self._migrate_v1_to_v2()
 
         self._set_version(self.SCHEMA_VERSION)
 
@@ -345,9 +349,20 @@ CREATE TABLE schema_history (
 
             conn.commit()
 
-    def _init_db(self) -> None:
-        """Initialize the database schema (legacy, now handled by _migrate)."""
-        pass  # Migrations handle schema creation
+    def _migrate_v1_to_v2(self) -> None:
+        """Migrate from v1 to v2: Add settings table."""
+        with sqlite3.connect(self.db_path) as conn:
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS settings (
+                    key TEXT NOT NULL,
+                    scope TEXT NOT NULL CHECK (scope IN ('global', 'project')),
+                    project_path TEXT,
+                    value TEXT NOT NULL,
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    PRIMARY KEY (key, scope, project_path)
+                )
+            """)
+            conn.commit()
 
     def _init_db(self) -> None:
         """Initialize the database schema."""
@@ -370,6 +385,17 @@ CREATE TABLE schema_history (
                     project_path TEXT PRIMARY KEY,
                     override_yaml TEXT NOT NULL,
                     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
+            # Table for settings (docker_image, etc.)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS settings (
+                    key TEXT NOT NULL,
+                    scope TEXT NOT NULL CHECK (scope IN ('global', 'project')),
+                    project_path TEXT,
+                    value TEXT NOT NULL,
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    PRIMARY KEY (key, scope, project_path)
                 )
             """)
             conn.commit()
@@ -613,3 +639,77 @@ CREATE TABLE schema_history (
             scope=row["scope"],  # type: ignore
             created_at=datetime.fromisoformat(row["created_at"]),
         )
+
+    def get_setting(
+        self,
+        key: str,
+        scope: Scope = "global",
+        project_path: Path | None = None,
+    ) -> str | None:
+        """Get a setting value.
+
+        Args:
+            key: The setting key
+            scope: 'global' or 'project'
+            project_path: For project scope, the project root path
+
+        Returns:
+            The setting value or None if not found
+        """
+        with sqlite3.connect(self.db_path) as conn:
+            row = conn.execute(
+                """SELECT value FROM settings
+                   WHERE key = ? AND scope = ? AND project_path IS ?""",
+                (key, scope, str(project_path) if project_path else None),
+            ).fetchone()
+            return row[0] if row else None
+
+    def set_setting(
+        self,
+        key: str,
+        value: str,
+        scope: Scope = "global",
+        project_path: Path | None = None,
+    ) -> None:
+        """Set a setting value.
+
+        Args:
+            key: The setting key
+            value: The value to set
+            scope: 'global' or 'project'
+            project_path: For project scope, the project root path
+        """
+        with sqlite3.connect(self.db_path) as conn:
+            conn.execute(
+                """INSERT INTO settings (key, scope, project_path, value, updated_at)
+                   VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
+                   ON CONFLICT(key, scope, project_path) DO UPDATE SET
+                       value = excluded.value,
+                       updated_at = CURRENT_TIMESTAMP""",
+                (key, scope, str(project_path) if project_path else None, value),
+            )
+            conn.commit()
+
+    def get_docker_image(
+        self,
+        project_path: Path | None = None,
+        default: str = "ghcr.io/mariozechner/pi-coding-agent:latest",
+    ) -> str:
+        """Get the docker image to use.
+
+        Checks project scope first if project_path is provided, then falls back to global.
+
+        Args:
+            project_path: The project root path (for project-scoped lookup)
+            default: Default image if not configured
+
+        Returns:
+            The docker image name/tag
+        """
+        # Check project scope first
+        if project_path:
+            project_image = self.get_setting("docker_image", scope="project", project_path=project_path)
+            if project_image:
+                return project_image
+        # Fall back to global
+        return self.get_setting("docker_image", scope="global") or default
