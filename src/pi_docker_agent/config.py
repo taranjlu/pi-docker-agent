@@ -142,6 +142,69 @@ class ConfigDB:
                             updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                         )
                     """)
+
+                # Create schema_history table for reference
+                cursor = conn.execute("""
+                    SELECT name FROM sqlite_master
+                    WHERE type='table' AND name='schema_history'
+                """)
+                if cursor.fetchone() is None:
+                    conn.execute("""
+                        CREATE TABLE schema_history (
+                            version INTEGER PRIMARY KEY,
+                            description TEXT NOT NULL,
+                            schema_sql TEXT NOT NULL,
+                            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                        )
+                    """)
+                    # Insert v0 schema for reference
+                    conn.execute("""
+                        INSERT INTO schema_history (version, description, schema_sql)
+                        VALUES (?, ?, ?)
+                    """, (
+                        0,
+                        "Initial schema with path_mappings table",
+                        """CREATE TABLE path_mappings (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    local_path TEXT NOT NULL UNIQUE,
+    container_path TEXT,
+    mode TEXT DEFAULT 'rw',
+    scope TEXT DEFAULT 'project',
+    project_path TEXT,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);"""
+                    ))
+                    # Insert v1 schema for reference
+                    conn.execute("""
+                        INSERT INTO schema_history (version, description, schema_sql)
+                        VALUES (?, ?, ?)
+                    """, (
+                        1,
+                        "Added container_path_raw and compose_overrides table",
+                        """CREATE TABLE path_mappings (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    local_path TEXT NOT NULL UNIQUE,
+    container_path_raw TEXT,
+    container_path TEXT,
+    mode TEXT DEFAULT 'rw' CHECK (mode IN ('rw', 'ro')),
+    scope TEXT DEFAULT 'project' CHECK (scope IN ('global', 'project')),
+    project_path TEXT,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE compose_overrides (
+    project_path TEXT PRIMARY KEY,
+    override_yaml TEXT NOT NULL,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE schema_history (
+    version INTEGER PRIMARY KEY,
+    description TEXT NOT NULL,
+    schema_sql TEXT NOT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);"""
+                    ))
             else:
                 # Fresh database - create all tables
                 conn.execute("""
@@ -163,6 +226,62 @@ class ConfigDB:
                         updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                     )
                 """)
+                # Create schema_history table for fresh database too
+                conn.execute("""
+                    CREATE TABLE schema_history (
+                        version INTEGER PRIMARY KEY,
+                        description TEXT NOT NULL,
+                        schema_sql TEXT NOT NULL,
+                        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                    )
+                """)
+                # Insert schema history for fresh database
+                conn.execute("""
+                    INSERT INTO schema_history (version, description, schema_sql)
+                    VALUES (?, ?, ?)
+                """, (
+                    0,
+                    "Initial schema with path_mappings table",
+                    """CREATE TABLE path_mappings (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    local_path TEXT NOT NULL UNIQUE,
+    container_path TEXT,
+    mode TEXT DEFAULT 'rw',
+    scope TEXT DEFAULT 'project',
+    project_path TEXT,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);"""
+                ))
+                conn.execute("""
+                    INSERT INTO schema_history (version, description, schema_sql)
+                    VALUES (?, ?, ?)
+                """, (
+                    1,
+                    "Added container_path_raw and compose_overrides table",
+                    """CREATE TABLE path_mappings (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    local_path TEXT NOT NULL UNIQUE,
+    container_path_raw TEXT,
+    container_path TEXT,
+    mode TEXT DEFAULT 'rw' CHECK (mode IN ('rw', 'ro')),
+    scope TEXT DEFAULT 'project' CHECK (scope IN ('global', 'project')),
+    project_path TEXT,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE compose_overrides (
+    project_path TEXT PRIMARY KEY,
+    override_yaml TEXT NOT NULL,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE schema_history (
+    version INTEGER PRIMARY KEY,
+    description TEXT NOT NULL,
+    schema_sql TEXT NOT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);"""
+                ))
 
             conn.commit()
 
@@ -385,6 +504,27 @@ class ConfigDB:
                 (str(project_path),),
             ).fetchone()
             return row[0] if row else None
+
+    def get_schema_history(self) -> list[dict]:
+        """Get the schema version history.
+
+        Returns:
+            List of dicts with version, description, schema_sql, and created_at
+        """
+        with sqlite3.connect(self.db_path) as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute(
+                "SELECT version, description, schema_sql, created_at FROM schema_history ORDER BY version"
+            ).fetchall()
+        return [
+            {
+                "version": row["version"],
+                "description": row["description"],
+                "schema_sql": row["schema_sql"],
+                "created_at": row["created_at"],
+            }
+            for row in rows
+        ]
 
     def get_path_by_id(self, mapping_id: int) -> PathMapping | None:
         """Get a single path mapping by ID.
