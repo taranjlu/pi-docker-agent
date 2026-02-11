@@ -712,8 +712,8 @@ def _get_override_indicator(mapping, global_mappings: list, project_mappings: li
     """Get visual indicator for path override status.
     
     Returns:
-        "[OVERRIDE]" if this project mapping overrides a global one
-        "[overridden]" if this global is overridden by a project mapping
+        "OVERRIDE" if this project mapping overrides a global one
+        "overridden" if this global is overridden by a project mapping
         "" for normal mappings
     """
 
@@ -723,14 +723,14 @@ def _get_override_indicator(mapping, global_mappings: list, project_mappings: li
         for gm in global_mappings:
             gm_container = str(gm.container_path) if gm.container_path else f"/workspace/{gm.local_path.name}"
             if gm_container == mapping_container:
-                return "[OVERRIDE]"
+                return "OVERRIDE"
     elif mapping.scope == "global":
         # Check if this is overridden by a project mapping
         mapping_container = str(mapping.container_path) if mapping.container_path else f"/workspace/{mapping.local_path.name}"
         for pm in project_mappings:
             pm_container = str(pm.container_path) if pm.container_path else f"/workspace/{pm.local_path.name}"
             if pm_container == mapping_container:
-                return "[overridden]"
+                return "overridden"
     return ""
 
 
@@ -775,59 +775,54 @@ def config_list(
 
 
     table = Table(title="Path Mappings")
-    table.add_column("ID", style="cyan", justify="right")
+    table.add_column("ID", justify="right")
     table.add_column("Local Path", overflow="fold")
     table.add_column("Container Path", overflow="fold")
     table.add_column("Mode", justify="center")
     table.add_column("Scope", justify="center")
-    
-    # Check if any overrides exist to decide whether to show Status column
-    has_overrides = any(
-        _get_override_indicator(m, global_mappings, project_mappings)
-        for m in mappings
-    )
-    if has_overrides:
-        table.add_column("Status", justify="center")
 
     for m in mappings:
-        mode_style = "green" if m.mode == "rw" else "yellow"
-        scope_style = "blue" if m.scope == "global" else "dim"
+        # Determine override status
+        override_status = _get_override_indicator(m, global_mappings, project_mappings)
+        
+        # Color local path based on override status
+        local_path_str = str(m.local_path)
+        if override_status == "OVERRIDE":
+            # This project mapping is overriding a global
+            local_path_display = f"[green]{local_path_str}[/green]"
+        elif override_status == "overridden":
+            # This global mapping is being overridden
+            local_path_display = f"[red]{local_path_str} (x)[/red]"
+        else:
+            # Normal mapping - no color
+            local_path_display = local_path_str
 
-        # Show raw path, and resolved in parens if different
+        # Container path styling
         if m.container_path_raw and m.container_path:
             if m.container_path_raw != str(m.container_path):
+                # Show raw with resolved in parens
                 container_display = f"{m.container_path_raw} ({m.container_path})"
             else:
                 container_display = m.container_path_raw
         else:
             container_display = str(m.container_path) if m.container_path else "-"
 
-        # Get override indicator
-        status = ""
-        if has_overrides:
-            status = _get_override_indicator(m, global_mappings, project_mappings)
-            if status == "[OVERRIDE]":
-                status = "[red]OVERRIDE[/red]"
-            elif status == "[overridden]":
-                status = "[dim]overridden[/dim]"
-
-        if has_overrides:
-            table.add_row(
-                str(m.id),
-                str(m.local_path),
-                container_display,
-                f"[{mode_style}]{m.mode}[/{mode_style}]",
-                f"[{scope_style}]{m.scope}[/{scope_style}]",
-                status,
-            )
+        # Mode styling (consistant: ro = yellow, rw = no special color)
+        if m.mode == "ro":
+            mode_display = f"[yellow]{m.mode}[/yellow]"
         else:
-            table.add_row(
-                str(m.id),
-                str(m.local_path),
-                container_display,
-                f"[{mode_style}]{m.mode}[/{mode_style}]",
-                f"[{scope_style}]{m.scope}[/{scope_style}]",
-            )
+            mode_display = m.mode
+
+        # Scope - no special coloring
+        scope_display = m.scope
+
+        table.add_row(
+            str(m.id),
+            local_path_display,
+            container_display,
+            mode_display,
+            scope_display,
+        )
 
     console.print(table)
 
