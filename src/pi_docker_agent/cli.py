@@ -665,9 +665,10 @@ def config_add_path(
             console.print("[red]Error:[/] Must be in a git repository for project-scoped paths")
             sys.exit(1)
 
-    # Store raw container path and resolve it
+    # Store container path (env vars are resolved inside the container, not here)
     container_path_raw = CONTAINER_PATH or f"/workspace/{LOCAL_PATH.name}"
-    container_path_resolved = Path(os.path.expandvars(container_path_raw))
+    # Don't resolve env vars on host - they resolve in the container
+    container_path_for_storage = container_path_raw
 
     db = ConfigDB()
     
@@ -676,11 +677,11 @@ def config_add_path(
         overridden = []
         for m in db.list_paths(scope="global"):
             m_container = str(m.container_path) if m.container_path else f"/workspace/{m.local_path.name}"
-            if m_container == str(container_path_resolved):
+            if m_container == container_path_raw:
                 overridden.append((m.id, m.local_path, m.scope))
         for m in db.list_paths(scope="project", project_path=project_path):
             m_container = str(m.container_path) if m.container_path else f"/workspace/{m.local_path.name}"
-            if m_container == str(container_path_resolved):
+            if m_container == container_path_raw:
                 overridden.append((m.id, m.local_path, m.scope))
         if overridden:
             console.print(f"[yellow]Warning:[/] This project mapping will override existing mapping(s):")
@@ -689,7 +690,7 @@ def config_add_path(
     
     mapping_id = db.add_path(
         local_path=LOCAL_PATH,
-        container_path=container_path_resolved,
+        container_path=container_path_for_storage,
         container_path_raw=container_path_raw,
         mode=mode,
         scope=scope,
@@ -698,10 +699,7 @@ def config_add_path(
 
     console.print(f"[green]✓ Added path mapping (ID: {mapping_id})[/]")
     console.print(f"  Local: {LOCAL_PATH}")
-    if container_path_raw != str(container_path_resolved):
-        console.print(f"  Container: {container_path_raw} ({container_path_resolved})")
-    else:
-        console.print(f"  Container: {container_path_raw}")
+    console.print(f"  Container: {container_path_raw}")
     console.print(f"  Mode: {mode}")
     console.print(f"  Scope: {scope}")
 
@@ -881,14 +879,13 @@ def config_list(
         else:
             # Normal mapping - no color
             local_path_display = local_path_str
-            # Determine container display with env var support
-            if m.container_path_raw and m.container_path:
-                if m.container_path_raw != str(m.container_path):
-                    container_path_display = f"{m.container_path_raw} ({m.container_path})"
-                else:
-                    container_path_display = m.container_path_raw
+            # Show container path (env vars unresolved - they resolve in container)
+            if m.container_path_raw:
+                container_path_display = m.container_path_raw
+            elif m.container_path:
+                container_path_display = str(m.container_path)
             else:
-                container_path_display = str(m.container_path) if m.container_path else "-"
+                container_path_display = "-"
 
         # Mode styling (consistent: ro = yellow, rw = no special color)
         if m.mode == "ro":
