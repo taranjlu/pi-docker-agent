@@ -392,3 +392,85 @@ class TestRunCommand:
             if db:
                 db.close()
             cli_module._reset_config_db()
+
+
+class TestCleanupCommand:
+    """Tests for the cleanup command."""
+
+    @patch("pi_docker_agent.cli._get_docker_client")
+    @patch("pi_docker_agent.cli._get_repo_info")
+    @patch("pi_docker_agent.cli._get_workspace_name")
+    def test_cleanup_removes_container(
+        self,
+        mock_workspace: MagicMock,
+        mock_repo: MagicMock,
+        mock_docker: MagicMock,
+        tmp_path: Path,
+    ) -> None:
+        """Test cleanup removes the main container."""
+        import pi_docker_agent.cli as cli_module
+        from pi_docker_agent.cli import cleanup
+        
+        mock_repo.return_value = ("test_repo", tmp_path)
+        mock_workspace.return_value = "test_repo_agent"
+        
+        mock_client = MagicMock()
+        mock_container = MagicMock()
+        mock_container.status = "running"
+        mock_client.containers.get.return_value = mock_container
+        mock_docker.return_value = mock_client
+        
+        db_path = tmp_path / "test.db"
+        cli_module._reset_config_db()
+        cli_module._DEBUG_DB_PATH = db_path
+        
+        db = None
+        try:
+            db = cli_module._get_config_db()
+            
+            cleanup()
+            
+            # Verify container was stopped and removed
+            mock_container.stop.assert_called_once()
+            mock_container.remove.assert_called_once()
+        finally:
+            if db:
+                db.close()
+            cli_module._reset_config_db()
+
+    @patch("pi_docker_agent.cli._get_docker_client")
+    @patch("pi_docker_agent.cli._get_repo_info")
+    @patch("pi_docker_agent.cli._get_workspace_name")
+    def test_cleanup_no_container(
+        self,
+        mock_workspace: MagicMock,
+        mock_repo: MagicMock,
+        mock_docker: MagicMock,
+        tmp_path: Path,
+    ) -> None:
+        """Test cleanup when container doesn't exist."""
+        import pi_docker_agent.cli as cli_module
+        from pi_docker_agent.cli import cleanup
+        from docker.errors import NotFound
+        
+        mock_repo.return_value = ("test_repo", tmp_path)
+        mock_workspace.return_value = "test_repo_agent"
+        
+        mock_client = MagicMock()
+        mock_client.containers.get.side_effect = NotFound("Container not found")
+        mock_docker.return_value = mock_client
+        
+        db_path = tmp_path / "test.db"
+        cli_module._reset_config_db()
+        cli_module._DEBUG_DB_PATH = db_path
+        
+        db = None
+        try:
+            db = cli_module._get_config_db()
+            
+            # Should not raise an error
+            cleanup()
+        finally:
+            if db:
+                db.close()
+            cli_module._reset_config_db()
