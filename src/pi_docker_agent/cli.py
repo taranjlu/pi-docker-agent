@@ -836,8 +836,18 @@ def _get_override_indicator(mapping, global_mappings: list, project_mappings: li
 
 
 @config_app.command(name="list-image-env", group=_container_commands_group)
-def config_list_image_env() -> None:
-    """Show environment variables from the configured Docker image."""
+def config_list_image_env(
+    *,
+    refresh: Annotated[bool, Parameter(name="--refresh", negative=False)] = False,
+) -> None:
+    """Show environment variables from the configured Docker image.
+    
+    Checks for a cached schema first. If not found or --refresh is used,
+    inspects the image and stores the schema.
+    
+    Args:
+        --refresh: Force refresh from image, ignoring cached schema
+    """
     db = ConfigDB()
     
     # Get project path if in a repo
@@ -851,49 +861,80 @@ def config_list_image_env() -> None:
     console.print(f"[bold]Docker image:[/] {image}")
     console.print()
     
-    # Try to get env vars from the image using docker inspect
-    try:
-        import subprocess
-        result = subprocess.run(
-            ["docker", "inspect", "--format", "{{json .Config.Env}}", image],
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        import json
-        env_list = json.loads(result.stdout)
-        
-        if not env_list:
-            console.print("[dim]No environment variables defined in image[/]")
-            return
-        
-        console.print("[dim]Environment variables from image:[/]")
-        env_vars = {}
-        for env in sorted(env_list):
-            if "=" in env:
-                key, value = env.split("=", 1)
-                env_vars[key] = value
-                console.print(f"  {key}={value}")
-        
-        # Also show derived values for XDG paths if available
-        if "HOME" in env_vars:
-            home = env_vars["HOME"]
+    # Check if we have a cached schema
+    schema = None
+    if not refresh:
+        schema = db.get_image_schema_by_name(image)
+        if schema:
+            console.print("[dim](Using cached schema)[/]")
             console.print()
-            console.print("[dim]Common derived paths:[/]")
-            xdg_config = env_vars.get("XDG_CONFIG_HOME", f"{home}/.config")
-            xdg_data = env_vars.get("XDG_DATA_HOME", f"{home}/.local/share")
-            xdg_cache = env_vars.get("XDG_CACHE_HOME", f"{home}/.cache")
-            console.print(f"  XDG_CONFIG_HOME={xdg_config}")
-            console.print(f"  XDG_DATA_HOME={xdg_data}")
-            console.print(f"  XDG_CACHE_HOME={xdg_cache}")
+    
+    # If no cached schema or refresh requested, inspect the image
+    if schema is None:
+        try:
+            import subprocess
+            import json
+            from pi_docker_agent.config import ImageEnvSchema, ImageEnvVar
             
-    except subprocess.CalledProcessError as e:
-        console.print(f"[red]Error:[/] Could not inspect image: {e.stderr.strip()}")
-        console.print("[dim]Make sure the image is available locally (docker pull <image>)[/]")
-        sys.exit(1)
-    except FileNotFoundError:
-        console.print("[red]Error:[/] Docker not found in PATH")
-        sys.exit(1)
+            # Get image ID
+            id_result = subprocess.run(
+                ["docker", "inspect", "--format", "{{json .Id}}", image],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            image_id = json.loads(id_result.stdout)
+            
+            # Get env vars
+            env_result = subprocess.run(
+                ["docker", "inspect", "--format", "{{json .Config.Env}}", image],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            env_list = json.loads(env_result.stdout)
+            
+            if not env_list:
+                console.print("[dim]No environment variables defined in image[/]")
+                return
+            
+            # Build schema
+            schema = ImageEnvSchema(image_name=image)
+            for env in sorted(env_list):
+                if "=" in env:
+                    key, value = env.split("=", 1)
+                    if "$" in value:
+                        schema.vars[key] = ImageEnvVar(name=key, derived_from=value)
+                    else:
+                        schema.vars[key] = ImageEnvVar(name=key, default_value=value)
+            
+            # Store the schema
+            db.store_image_schema(image_id, image, schema)
+            console.print(f"[green]✓ Stored schema for {image}[/]")
+            console.print()
+            
+        except subprocess.CalledProcessError as e:
+            console.print(f"[red]Error:[/] Could not inspect image: {e.stderr.strip()}")
+            console.print("[dim]Make sure the image is available locally (docker pull <image>)[/]")
+            sys.exit(1)
+        except FileNotFoundError:
+            console.print("[red]Error:[/] Docker not found in PATH")
+            sys.exit(1)
+    
+    # Display the schema
+    if schema and schema.vars:
+        console.print("[dim]Environment variables:[/]")
+        for key in sorted(schema.vars.keys()):
+            var = schema.vars[key]
+            if var.default_value:
+                console.print(f"  {key}={var.default_value}")
+            elif var.derived_from:
+                # Show resolved value if possible
+                resolved = schema.get_resolved_vars()
+                if key in resolved:
+                    console.print(f"  {key}={resolved[key]} [dim]({var.derived_from})[/]")
+                else:
+                    console.print(f"  {key}={var.derived_from}")
 
 
 @config_app.command(name="import-image-schema", group=_image_config_group)
@@ -1069,27 +1110,62 @@ def config_set(
 
 @config_app.command(name="list-keys", group=_config_commands_group)
 def config_list_keys() -> None:
-    """List all valid configuration keys."""
+    """List all valid configuration keys and their current values."""
     from pi_docker_agent.config import CURRENT_CONFIG_SCHEMA
     
+    db = ConfigDB()
+    
+    # Get project path if in a repo
+    project_path = None
+    try:
+        _, project_path = _get_repo_info()
+    except SystemExit:
+        pass
+    
     console.print(f"[bold]Configuration keys (schema v{CURRENT_CONFIG_SCHEMA.version}):[/]")
-    console.print()
     
     if not CURRENT_CONFIG_SCHEMA.keys:
         console.print("[dim]No configuration keys defined[/]")
         return
     
+    table = Table()
+    table.add_column("Key", overflow="fold")
+    table.add_column("Value", overflow="fold")
+    table.add_column("Default", overflow="fold")
+    table.add_column("Description", overflow="fold")
+    
     for key_name in CURRENT_CONFIG_SCHEMA.get_valid_keys():
         key_def = CURRENT_CONFIG_SCHEMA.get_key(key_name)
-        if key_def:
-            console.print(f"[bold]{key_name}[/]")
-            console.print(f"  {key_def.description}")
-            if key_def.default_value:
-                console.print(f"  [dim]Default: {key_def.default_value}[/]")
-            if key_def.example and key_def.example != key_def.default_value:
-                console.print(f"  [dim]Example: {key_def.example}[/]")
-            console.print(f"  [dim]Since: v{key_def.since_version}[/]")
-            console.print()
+        if not key_def:
+            continue
+        
+        # Check if key is set (project first, then global)
+        value = None
+        scope_str = ""
+        if project_path:
+            value = db.get_setting(key_name, scope="project", project_path=project_path)
+            if value:
+                scope_str = " (project)"
+        if value is None:
+            value = db.get_setting(key_name, scope="global")
+            if value:
+                scope_str = " (global)"
+        
+        if value:
+            value_display = f"[green]{value}[/]{scope_str}"
+        else:
+            value_display = "[dim]unset[/]"
+        
+        default_display = key_def.default_value or "[dim]none[/]"
+        
+        table.add_row(
+            key_name,
+            value_display,
+            default_display,
+            f"[dim]{key_def.description}[/]",
+        )
+    
+    console.print(table)
 
 
 @config_app.command(name="get", group=_config_commands_group)
