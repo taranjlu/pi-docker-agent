@@ -258,8 +258,8 @@ class TestImageSchemaCommands:
             cli_module._reset_config_db()
 
 
-class TestConnectCommand:
-    """Tests for the connect command."""
+class TestRunCommand:
+    """Tests for the run command."""
 
     @patch("pi_docker_agent.cli._get_docker_client")
     @patch("pi_docker_agent.cli._get_repo_info")
@@ -267,7 +267,7 @@ class TestConnectCommand:
     @patch("pi_docker_agent.cli._container_exists")
     @patch("pi_docker_agent.cli._is_container_running")
     @patch("pi_docker_agent.cli.subprocess.run")
-    def test_connect_with_exec_flag(
+    def test_run_executes_command(
         self,
         mock_run: MagicMock,
         mock_running: MagicMock,
@@ -277,9 +277,9 @@ class TestConnectCommand:
         mock_docker: MagicMock,
         tmp_path: Path,
     ) -> None:
-        """Test connect command with --exec flag runs command without interactive shell."""
+        """Test run command executes command without interactive shell."""
         import pi_docker_agent.cli as cli_module
-        from pi_docker_agent.cli import connect
+        from pi_docker_agent.cli import run
         
         # Set up mocks
         mock_repo.return_value = ("test_repo", tmp_path)
@@ -313,7 +313,7 @@ class TestConnectCommand:
             )
             
             with pytest.raises(SystemExit) as exc_info:
-                connect(["ls", "-la"])
+                run(["ls", "-la"])
             
             # Should exit with subprocess return code
             assert exc_info.value.code == 0
@@ -334,7 +334,7 @@ class TestConnectCommand:
     @patch("pi_docker_agent.cli._container_exists")
     @patch("pi_docker_agent.cli._is_container_running")
     @patch("pi_docker_agent.cli.subprocess.run")
-    def test_connect_exec_returns_error_code(
+    def test_run_returns_error_code(
         self,
         mock_run: MagicMock,
         mock_running: MagicMock,
@@ -344,9 +344,9 @@ class TestConnectCommand:
         mock_docker: MagicMock,
         tmp_path: Path,
     ) -> None:
-        """Test connect --exec returns the command's exit code on failure."""
+        """Test run returns the command's exit code on failure."""
         import pi_docker_agent.cli as cli_module
-        from pi_docker_agent.cli import connect
+        from pi_docker_agent.cli import run
         
         # Set up mocks
         mock_repo.return_value = ("test_repo", tmp_path)
@@ -378,7 +378,7 @@ class TestConnectCommand:
             )
             
             with pytest.raises(SystemExit) as exc_info:
-                connect(["false"])
+                run(["false"])
             
             # Should exit with error code
             assert exc_info.value.code == 1

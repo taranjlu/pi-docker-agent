@@ -18,13 +18,13 @@ uv tool install pda
 
 ## Usage
 
-### `pda connect`
+### `pda shell`
 
-Connect to a pi-coding-agent container for the current repository:
+Open an interactive shell in the pi-coding-agent container:
 
 ```bash
 cd /path/to/your/repo
-pda connect
+pda shell
 ```
 
 This will:
@@ -34,7 +34,25 @@ This will:
 4. Exec into an interactive bash shell
 5. Leave the container running when you exit
 
-The repository is bind-mounted at `/workspace` inside the container, and pi sessions are persisted in `.pi-sessions/` in the repo.
+The repository is bind-mounted at `/workspace` inside the container.
+
+### `pda run`
+
+Run a command in the container and exit (container stays running):
+
+```bash
+# Run a single command
+pda run -- ls -la
+
+# Run multiple commands
+pda run -- bash -c "echo hello && python --version"
+```
+
+Useful for one-off commands without opening an interactive shell.
+
+### `pda connect` (deprecated)
+
+`pda connect` is deprecated and will be removed in a future version. Use `pda shell` instead.
 
 ### `pda cleanup`
 
@@ -46,7 +64,6 @@ pda cleanup
 
 This stops and removes the Docker container but preserves:
 - Your workspace at `workspaces/agent/`
-- pi sessions at `.pi-sessions/`
 
 ## Requirements
 

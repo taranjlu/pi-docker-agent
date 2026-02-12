@@ -558,32 +558,19 @@ def _get_docker_image(db: ConfigDB, project_path: Path) -> str:
     return image
 
 
-@app.command
-def connect(
-    exec_command: Annotated[list[str] | None, Parameter(name="--exec")] = None,
-) -> None:
-    """Connect to a pi-coding-agent container for the current repo.
+def _ensure_container_running(
+    repo_root: Path,
+    workspace_name: str,
+) -> str:
+    """Ensure the container exists and is running, returning the container name.
     
     Args:
-        exec_command: Command to execute inside the container (container stays running after exit)
+        repo_root: Path to the repository root
+        workspace_name: Name of the jj workspace
+        
+    Returns:
+        The container name
     """
-    # Get repo info
-    repo_name, repo_root = _get_repo_info()
-    console.print(f"[dim]Repository:[/] {repo_name}")
-    console.print(f"[dim]Root:[/] {repo_root}")
-
-    # Check workspace name
-    workspace_name = _get_workspace_name()
-    expected_workspace = f"{repo_name}_agent"
-
-    if workspace_name is None:
-        console.print("[red]Error:[/] Not in a jj workspace")
-        console.print(f"[dim]Expected workspace name: {expected_workspace}[/]")
-        sys.exit(1)
-
-    if workspace_name != expected_workspace:
-        console.print(f"[yellow]Warning:[/] Workspace is '{workspace_name}', expected '{expected_workspace}'")
-
     # Get Docker client
     client = _get_docker_client()
 
@@ -612,10 +599,6 @@ def connect(
     container_name = _get_container_name(workspace_name)
     console.print(f"[dim]Workspace:[/] {workspace_name}")
     console.print(f"[dim]Container:[/] {container_name}")
-
-    # Get configured path mappings
-    db = _get_config_db()
-    path_mappings = db.get_paths_for_project(repo_root)
 
     if path_mappings:
         console.print(f"[dim]Path mappings:[/] {len(path_mappings)} configured")
@@ -671,7 +654,7 @@ def connect(
 
     if _container_exists(client, container_name):
         if _is_container_running(client, container_name):
-            console.print("[green]Container is running, connecting...[/]")
+            console.print("[green]Container is running[/]")
         else:
             console.print("[yellow]Container exists but is stopped, starting...[/]")
             container = client.containers.get(container_name)
@@ -713,26 +696,96 @@ def connect(
 
         console.print("[green]Container created and started[/]")
 
-    # Exec into container
-    if exec_command:
-        # Execute command and exit (non-interactive)
-        cmd = ["docker", "exec", container_name] + exec_command
-        result = subprocess.run(cmd)
-        sys.exit(result.returncode)
-    else:
-        # Interactive shell
-        console.print()
-        console.print("[dim]Connecting to container (exit with Ctrl+D or 'exit')][/]")
-        console.print()
+    return container_name
 
-        subprocess.run(
-            ["docker", "exec", "-it", container_name, "/bin/bash"],
-        )
 
-        console.print()
-        console.print("[dim]Disconnected from container (container still running)[/]")
-        console.print(f"[dim]To reconnect:[/] pda connect")
-        console.print(f"[dim]To stop:[/] pda cleanup")
+@app.command
+def shell() -> None:
+    """Open an interactive shell in the pi-coding-agent container."""
+    # Get repo info
+    repo_name, repo_root = _get_repo_info()
+    console.print(f"[dim]Repository:[/] {repo_name}")
+    console.print(f"[dim]Root:[/] {repo_root}")
+
+    # Check workspace name
+    workspace_name = _get_workspace_name()
+    expected_workspace = f"{repo_name}_agent"
+
+    if workspace_name is None:
+        console.print("[red]Error:[/] Not in a jj workspace")
+        console.print(f"[dim]Expected workspace name: {expected_workspace}[/]")
+        sys.exit(1)
+
+    if workspace_name != expected_workspace:
+        console.print(f"[yellow]Warning:[/] Workspace is '{workspace_name}', expected '{expected_workspace}'")
+
+    # Ensure container is running
+    container_name = _ensure_container_running(repo_root, workspace_name)
+
+    # Interactive shell
+    console.print()
+    console.print("[dim]Connecting to container (exit with Ctrl+D or 'exit')][/]")
+    console.print()
+
+    subprocess.run(
+        ["docker", "exec", "-it", container_name, "/bin/bash"],
+    )
+
+    console.print()
+    console.print("[dim]Disconnected from container (container still running)[/]")
+    console.print(f"[dim]To reconnect:[/] pda shell")
+    console.print(f"[dim]To run a command:[/] pda run <command>")
+    console.print(f"[dim]To stop:[/] pda cleanup")
+
+
+@app.command
+def run(
+    command: Annotated[list[str], Parameter(name="--")],
+) -> None:
+    """Run a command in the pi-coding-agent container and exit.
+    
+    The container stays running after the command completes.
+    
+    Args:
+        command: Command and arguments to execute inside the container
+    """
+    # Get repo info
+    repo_name, repo_root = _get_repo_info()
+    console.print(f"[dim]Repository:[/] {repo_name}")
+    console.print(f"[dim]Root:[/] {repo_root}")
+
+    # Check workspace name
+    workspace_name = _get_workspace_name()
+    expected_workspace = f"{repo_name}_agent"
+
+    if workspace_name is None:
+        console.print("[red]Error:[/] Not in a jj workspace")
+        console.print(f"[dim]Expected workspace name: {expected_workspace}[/]")
+        sys.exit(1)
+
+    if workspace_name != expected_workspace:
+        console.print(f"[yellow]Warning:[/] Workspace is '{workspace_name}', expected '{expected_workspace}'")
+
+    # Ensure container is running
+    container_name = _ensure_container_running(repo_root, workspace_name)
+
+    # Execute command and exit
+    console.print()
+    console.print(f"[dim]Running:[/] {' '.join(command)}")
+    console.print()
+
+    cmd = ["docker", "exec", container_name] + command
+    result = subprocess.run(cmd)
+    sys.exit(result.returncode)
+
+
+# Alias for backwards compatibility
+@app.command(name="connect")
+def _connect_alias() -> None:
+    """Alias for 'pda shell' (deprecated, use 'pda shell' instead)."""
+    console.print("[yellow]Note:[/] 'pda connect' is deprecated, use 'pda shell' instead")
+    console.print()
+    shell()
 
 
 @app.command
