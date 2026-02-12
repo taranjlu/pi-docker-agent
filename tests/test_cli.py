@@ -139,13 +139,17 @@ class TestDebugFlag:
         cli_module._DEBUG_DB_PATH = None
         monkeypatch.setenv("PDA_DB_PATH", str(tmp_path / "env.db"))
         
-        db = cli_module._get_config_db()
-        
-        # The db should use the path from env var
-        assert cli_module._DEBUG_DB_PATH == tmp_path / "env.db"
-        
-        # Cleanup
-        cli_module._DEBUG_DB_PATH = None
+        db = None
+        try:
+            db = cli_module._get_config_db()
+            
+            # The db should use the path from env var
+            assert cli_module._DEBUG_DB_PATH == tmp_path / "env.db"
+        finally:
+            if db:
+                db.close()
+            # Cleanup
+            cli_module._DEBUG_DB_PATH = None
 
     def test_get_config_db_uses_debug_path(self, tmp_path: Path) -> None:
         """Test _get_config_db returns ConfigDB with debug path."""
@@ -171,12 +175,15 @@ class TestDebugFlag:
         # Clear any env var
         original_env = os.environ.pop("PDA_DB_PATH", None)
         
+        db = None
         try:
             db = cli_module._get_config_db()
             assert isinstance(db, ConfigDB)
             # Should use default platform-specific path
             assert "pda" in str(db.db_path)
         finally:
+            if db:
+                db.close()
             if original_env:
                 os.environ["PDA_DB_PATH"] = original_env
 
