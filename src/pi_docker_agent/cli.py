@@ -1161,25 +1161,27 @@ def config_list(
         if check_scope == "project" and project_path:
             value = db.get_setting("docker_image", scope="project", project_path=project_path)
             if value:
-                global_val = db.get_setting("docker_image", scope="global")
-                if scope_filter is None and global_val and global_val != value:
-                    settings_data.append(("docker_image", value, "project", f"overrides global: {global_val}"))
-                else:
-                    settings_data.append(("docker_image", value, "project", ""))
+                settings_data.append(("docker_image", value, "project"))
         elif check_scope == "global":
             value = db.get_setting("docker_image", scope="global")
             if value:
-                settings_data.append(("docker_image", value, "global", ""))
+                settings_data.append(("docker_image", value, "global"))
     
     if settings_data:
+        from pi_docker_agent.config import CURRENT_CONFIG_SCHEMA
+        
         settings_table = Table()
         settings_table.add_column("Key", overflow="fold")
         settings_table.add_column("Value", overflow="fold")
         settings_table.add_column("Scope", justify="center")
-        settings_table.add_column("Notes", overflow="fold")
+        settings_table.add_column("Description", overflow="fold")
         
-        for key, value, scope, notes in settings_data:
-            settings_table.add_row(key, value, scope, f"[dim]{notes}[/]" if notes else "")
+        for key, value, scope in settings_data:
+            # Get description from schema
+            config_key = CURRENT_CONFIG_SCHEMA.get_key(key)
+            description = config_key.description if config_key else ""
+            
+            settings_table.add_row(key, value, scope, f"[dim]{description}[/]")
         
         console.print(settings_table)
     else:
