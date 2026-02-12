@@ -419,11 +419,11 @@ def _get_workspace_name() -> str | None:
 
 def _get_expected_workspace_name(repo_name: str, db: ConfigDB) -> str:
     """Get the expected workspace name using the configured suffix.
-    
+
     Args:
         repo_name: Name of the repository
         db: ConfigDB instance
-        
+
     Returns:
         Expected workspace name in format {repo_name}_{suffix}
     """
@@ -433,14 +433,14 @@ def _get_expected_workspace_name(repo_name: str, db: ConfigDB) -> str:
 
 def _is_default_or_single_workspace() -> bool:
     """Check if we're in the default workspace or there's only one workspace.
-    
+
     Returns:
         True if current workspace is 'default' or there's only one workspace
     """
     current = _get_workspace_name()
     if current == "default":
         return True
-    
+
     # Check if there are multiple workspaces
     try:
         result = subprocess.run(
@@ -457,13 +457,13 @@ def _is_default_or_single_workspace() -> bool:
 
 def _create_agent_workspace(expected_name: str, repo_root: Path) -> bool:
     """Create the agent workspace using jj workspace add.
-    
+
     The workspace is created as a sibling to the original repo (same parent directory).
-    
+
     Args:
         expected_name: Name for the new workspace
         repo_root: Repository root path
-        
+
     Returns:
         True if workspace was created successfully
     """
@@ -471,7 +471,7 @@ def _create_agent_workspace(expected_name: str, repo_root: Path) -> bool:
         # Create the workspace directory as a sibling to repo_root
         workspace_dir = repo_root.parent / expected_name
         workspace_dir.mkdir(parents=True, exist_ok=True)
-        
+
         # Create the jj workspace
         result = subprocess.run(
             ["jj", "workspace", "add", str(workspace_dir)],
@@ -493,41 +493,41 @@ def _resolve_workspace(
     skip_workspace_check: bool,
 ) -> tuple[str, Path]:
     """Resolve which workspace to use, handling creation and warnings.
-    
+
     The expected workspace is located as a sibling to the repo root.
-    
+
     Returns:
         Tuple of (workspace_name, workspace_root_path)
     """
     expected_workspace = _get_expected_workspace_name(repo_name, db)
     # Expected workspace is a sibling to repo_root, not inside it
     expected_path = repo_root.parent / expected_workspace
-    
+
     if skip_workspace_check:
         # Use current workspace, just warn if not expected
         if current_workspace != expected_workspace:
-            console.print(f"[yellow]Warning:[/] Using current workspace '{current_workspace}' (expected '{expected_workspace}')")
+            console.print(f"[yellow]Warning:[/] Current workspace is '{current_workspace}' but the workspace mounted into the container will be '{current_workspace}' (using --skip-workspace-check)")
         # Determine workspace root from current location
         if current_workspace == "default":
             workspace_root = repo_root
         else:
-            workspace_root = repo_root / "workspaces" / current_workspace
+            workspace_root = repo_root.parent / current_workspace
         return current_workspace, workspace_root
-    
+
     # Check if expected workspace exists
     if expected_path.exists():
         # Use expected workspace
         if current_workspace != expected_workspace:
-            console.print(f"[yellow]Warning:[/] Connecting to '{expected_workspace}' from '{current_workspace}'")
+            console.print(f"[yellow]Warning:[/] Current workspace is '{current_workspace}' but the workspace mounted into the container will be '{expected_workspace}'")
         return expected_workspace, expected_path
-    
+
     # Expected workspace doesn't exist
     if current_workspace == expected_workspace:
         # We're already in the expected workspace name but dir doesn't exist
         # This shouldn't happen, but handle it
         console.print(f"[red]Error:[/] Workspace directory not found: {expected_path}")
         sys.exit(1)
-    
+
     # We're not in expected workspace and it doesn't exist
     if _is_default_or_single_workspace():
         # Prompt to create
@@ -540,7 +540,7 @@ def _resolve_workspace(
                 console.print(f"[green]Workspace '{expected_workspace}' created[/]")
                 # Show warning about connecting from current workspace
                 if current_workspace != expected_workspace:
-                    console.print(f"[yellow]Warning:[/] Connecting to '{expected_workspace}' from '{current_workspace}'")
+                    console.print(f"[yellow]Warning:[/] Current workspace is '{current_workspace}' but the workspace mounted into the container will be '{expected_workspace}'")
                 return expected_workspace, expected_path
             else:
                 sys.exit(1)
@@ -712,12 +712,12 @@ def _ensure_container_running(
     bypass_mode: bool = False,
 ) -> str:
     """Ensure the container exists and is running, returning the container name.
-    
+
     Args:
         repo_root: Path to the repository root
         workspace_name: Name of the jj workspace
         bypass_mode: If True, this is a bypass container (different workspace than expected)
-        
+
     Returns:
         The container name
     """
@@ -726,11 +726,11 @@ def _ensure_container_running(
 
     # Get configured path mappings and docker image
     db = _get_config_db()
-    
+
     # Check docker_image is configured
     image = _get_docker_image(db, repo_root)
     console.print(f"[dim]Docker image:[/] {image}")
-    
+
     # Check if Docker image exists locally
     try:
         client.images.get(image)
@@ -795,7 +795,7 @@ def _ensure_container_running(
         db, image, repo_root, workspace_name, container_name, path_mappings
     )
     db.store_compose_file(repo_root, compose_yaml)
-    
+
     # Write compose file to temp location (required for docker compose -f)
     import tempfile
     with tempfile.NamedTemporaryFile(mode='w', suffix='.yml', delete=False) as f:
@@ -860,7 +860,7 @@ def shell(
     skip_workspace_check: Annotated[bool, Parameter(name="--skip-workspace-check")] = False,
 ) -> None:
     """Open an interactive shell in the pi-coding-agent container.
-    
+
     Args:
         skip_workspace_check: Use current workspace even if not the expected agent workspace
     """
@@ -910,9 +910,9 @@ def run(
     skip_workspace_check: Annotated[bool, Parameter(name="--skip-workspace-check")] = False,
 ) -> None:
     """Run a command in the pi-coding-agent container and exit.
-    
+
     The container stays running after the command completes.
-    
+
     Args:
         command: Command and arguments to execute inside the container
         skip_workspace_check: Use current workspace even if not the expected agent workspace
@@ -1087,14 +1087,14 @@ def config_add_path(
             sys.exit(1)
 
     db = _get_config_db()
-    
+
     # Store container path
     container_path_raw = CONTAINER_PATH or f"/workspace/{LOCAL_PATH.name}"
-    
+
     # Look up image schema for env var resolution
     image = db.get_docker_image(project_path)
     schema = db.get_image_schema_by_name(image)
-    
+
     # Resolve env vars using schema if available
     container_path_resolved, unresolved_vars = resolve_container_path(
         container_path_raw, schema=schema
@@ -1103,10 +1103,10 @@ def config_add_path(
         console.print(f"[yellow]Warning:[/] Unknown environment variable(s) in path: {', '.join(unresolved_vars)}")
         console.print(f"[dim]  Import schema with 'pda config import-image-schema {image}'[/]")
         console.print(f"[dim]  The path will be resolved at container runtime[/]")
-    
+
     # Use resolved path for storage (if fully resolved), otherwise raw
     container_path_for_storage = container_path_resolved if not unresolved_vars else container_path_raw
-    
+
     # Check if this would override existing mappings (global or project)
     if scope == "project":
         overridden = []
@@ -1122,7 +1122,7 @@ def config_add_path(
             console.print(f"[yellow]Warning:[/] This project mapping will override existing mapping(s):")
             for mid, mpath, mscope in overridden:
                 console.print(f"  ID {mid} [{mscope}]: {mpath}")
-    
+
     mapping_id = db.add_path(
         local_path=LOCAL_PATH,
         container_path=container_path_for_storage,
@@ -1164,7 +1164,7 @@ def config_remove_path(
         identifier: The ID (number) or local path of the mapping to remove
     """
     db = _get_config_db()
-    
+
     # Try to parse as ID first, otherwise treat as path
     mapping = None
     try:
@@ -1182,7 +1182,7 @@ def config_remove_path(
                 mapping = m
                 mapping_id = m.id
                 break
-    
+
     if mapping is None:
         console.print(f"[red]Error:[/] No mapping found with ID or path: {identifier}")
         sys.exit(1)
@@ -1223,27 +1223,27 @@ def config_remove_path(
 
 def _get_override_indicator(mapping, global_mappings: list, project_mappings: list) -> str:
     """Get visual indicator for path override status.
-    
+
     For multiple mappings to the same container path, the newest one (highest ID) wins.
-    
+
     Returns:
         "OVERRIDE" if this project mapping overrides a global one
         "overridden" if this global is overridden by a project mapping
         "" for normal mappings
     """
     mapping_container = str(mapping.container_path) if mapping.container_path else f"/workspace/{mapping.local_path.name}"
-    
+
     # Get all mappings that target this container path
     all_mappings = list(global_mappings) + list(project_mappings)
-    conflicting = [m for m in all_mappings 
+    conflicting = [m for m in all_mappings
                    if (str(m.container_path) if m.container_path else f"/workspace/{m.local_path.name}") == mapping_container]
-    
+
     if len(conflicting) <= 1:
         return ""
-    
+
     # Find the newest (highest ID)
     newest = max(conflicting, key=lambda m: m.id)
-    
+
     if mapping.id == newest.id:
         # This is the newest - it overrides others
         if mapping.scope == "project" and any(m.scope == "global" for m in conflicting if m.id != mapping.id):
@@ -1260,26 +1260,26 @@ def config_list_image_env(
     refresh: Annotated[bool, Parameter(name="--refresh", negative=False)] = False,
 ) -> None:
     """Show environment variables from the configured Docker image.
-    
+
     Checks for a cached schema first. If not found or --refresh is used,
     inspects the image and stores the schema.
-    
+
     Args:
         --refresh: Force refresh from image, ignoring cached schema
     """
     db = _get_config_db()
-    
+
     # Get project path if in a repo
     project_path = None
     try:
         _, project_path = _get_repo_info()
     except SystemExit:
         pass
-    
+
     image = db.get_docker_image(project_path)
     console.print(f"[bold]Docker image:[/] {image}")
     console.print()
-    
+
     # Check if we have a cached schema
     schema = None
     if not refresh:
@@ -1287,14 +1287,14 @@ def config_list_image_env(
         if schema:
             console.print("[dim](Using cached schema)[/]")
             console.print()
-    
+
     # If no cached schema or refresh requested, inspect the image
     if schema is None:
         try:
             import subprocess
             import json
             from pi_docker_agent.config import ImageEnvSchema, ImageEnvVar
-            
+
             # Get image ID
             id_result = subprocess.run(
                 ["docker", "inspect", "--format", "{{json .Id}}", image],
@@ -1303,7 +1303,7 @@ def config_list_image_env(
                 check=True,
             )
             image_id = json.loads(id_result.stdout)
-            
+
             # Get env vars
             env_result = subprocess.run(
                 ["docker", "inspect", "--format", "{{json .Config.Env}}", image],
@@ -1312,11 +1312,11 @@ def config_list_image_env(
                 check=True,
             )
             env_list = json.loads(env_result.stdout)
-            
+
             if not env_list:
                 console.print("[dim]No environment variables defined in image[/]")
                 return
-            
+
             # Build schema
             schema = ImageEnvSchema(image_name=image)
             for env in sorted(env_list):
@@ -1326,12 +1326,12 @@ def config_list_image_env(
                         schema.vars[key] = ImageEnvVar(name=key, derived_from=value)
                     else:
                         schema.vars[key] = ImageEnvVar(name=key, default_value=value)
-            
+
             # Store the schema
             db.store_image_schema(image_id, image, schema)
             console.print(f"[green]✓ Stored schema for {image}[/]")
             console.print()
-            
+
         except subprocess.CalledProcessError as e:
             console.print(f"[red]Error:[/] Could not inspect image: {e.stderr.strip()}")
             console.print("[dim]Make sure the image is available locally (docker pull <image>)[/]")
@@ -1339,7 +1339,7 @@ def config_list_image_env(
         except FileNotFoundError:
             console.print("[red]Error:[/] Docker not found in PATH")
             sys.exit(1)
-    
+
     # Display the schema
     if schema and schema.vars:
         console.print("[dim]Environment variables:[/]")
@@ -1362,15 +1362,15 @@ def config_import_image_schema(
     /,
 ) -> None:
     """Import environment variable schema from a Docker image.
-    
+
     Inspects the image and stores its environment variables in the database
     for use in path resolution. Uses image ID (hash) as the key.
-    
+
     Args:
         image: Docker image name (default: use configured image)
     """
     db = _get_config_db()
-    
+
     # Get image name
     if image is None:
         project_path = None
@@ -1379,14 +1379,14 @@ def config_import_image_schema(
         except SystemExit:
             pass
         image = db.get_docker_image(project_path)
-    
+
     console.print(f"[bold]Importing schema from:[/] {image}")
-    
+
     # Inspect image to get both ID and env vars
     try:
         import subprocess
         import json
-        
+
         # Get image ID
         id_result = subprocess.run(
             ["docker", "inspect", "--format", "{{json .Id}}", image],
@@ -1395,7 +1395,7 @@ def config_import_image_schema(
             check=True,
         )
         image_id = json.loads(id_result.stdout)
-        
+
         # Get env vars
         env_result = subprocess.run(
             ["docker", "inspect", "--format", "{{json .Config.Env}}", image],
@@ -1404,12 +1404,12 @@ def config_import_image_schema(
             check=True,
         )
         from pi_docker_agent.config import ImageEnvSchema, ImageEnvVar
-        
+
         env_list = json.loads(env_result.stdout)
-        
+
         # Build schema
         schema = ImageEnvSchema(image_name=image)
-        
+
         for env in sorted(env_list):
             if "=" in env:
                 key, value = env.split("=", 1)
@@ -1424,14 +1424,14 @@ def config_import_image_schema(
                         name=key,
                         default_value=value,
                     )
-        
+
         # Store schema with image_id as key
         db.store_image_schema(image_id, image, schema)
-        
+
         console.print(f"[green]✓ Stored schema for {image}[/]")
         console.print(f"  Image ID: {image_id[:19]}...")
         console.print(f"  Variables: {len(schema.vars)}")
-        
+
         # Show resolved vars
         resolved = schema.get_resolved_vars()
         if resolved:
@@ -1441,7 +1441,7 @@ def config_import_image_schema(
                 console.print(f"  {key}={resolved[key]}")
             if len(resolved) > 5:
                 console.print(f"  ... and {len(resolved) - 5} more")
-                
+
     except subprocess.CalledProcessError as e:
         console.print(f"[red]Error:[/] Could not inspect image: {e.stderr.strip()}")
         sys.exit(1)
@@ -1455,20 +1455,20 @@ def config_list_image_schemas() -> None:
     """List stored image environment schemas."""
     db = _get_config_db()
     schemas = db.list_image_schemas()
-    
+
     if not schemas:
         console.print("[dim]No image schemas stored[/]")
         console.print("[dim]Use 'pda config import-image-schema <image>' to import[/]")
         return
-    
+
     table = Table(width=None, pad_edge=False)
     table.add_column("Image Name", overflow="ignore")
     table.add_column("Image ID", overflow="ignore")
     table.add_column("Schema Version", justify="center", overflow="ignore")
-    
+
     for image_id, image_name, version in schemas:
         table.add_row(image_name, image_id, f"v{version}")
-    
+
     console.print(table)
 
 
@@ -1493,7 +1493,7 @@ def config_set(
         --force: Allow setting unknown keys without validation
     """
     db = _get_config_db()
-    
+
     # Validate the key against schema
     is_valid, message = db.validate_config_key(key)
     if not is_valid and not force:
@@ -1506,19 +1506,19 @@ def config_set(
     elif is_valid:
         # Show description for known keys
         console.print(f"[dim]{message}[/]")
-    
+
     scope: Scope = "global" if global_ else "project"
     project_path = None
-    
+
     if scope == "project":
         try:
             _, project_path = _get_repo_info()
         except SystemExit:
             console.print("[red]Error:[/] Must be in a git repository for project-scoped settings")
             sys.exit(1)
-    
+
     db.set_setting(key, value, scope=scope, project_path=project_path)
-    
+
     if scope == "global":
         console.print(f"[green]✓ Set globally:[/] {key} = {value}")
     else:
@@ -1529,34 +1529,34 @@ def config_set(
 def config_list_keys() -> None:
     """List all valid configuration keys and their current values."""
     from pi_docker_agent.config import CURRENT_CONFIG_SCHEMA
-    
+
     db = _get_config_db()
-    
+
     # Get project path if in a repo
     project_path = None
     try:
         _, project_path = _get_repo_info()
     except SystemExit:
         pass
-    
+
     console.print(f"[bold]Configuration keys (schema v{CURRENT_CONFIG_SCHEMA.version}):[/]")
-    
+
     if not CURRENT_CONFIG_SCHEMA.keys:
         console.print("[dim]No configuration keys defined[/]")
         return
-    
+
     table = Table(width=None, pad_edge=False)
     table.add_column("Key", overflow="ignore")
     table.add_column("Value", overflow="ignore")
     table.add_column("Scope", justify="center", overflow="ignore")
     table.add_column("Default", overflow="ignore")
     table.add_column("Description", overflow="ignore")
-    
+
     for key_name in CURRENT_CONFIG_SCHEMA.get_valid_keys():
         key_def = CURRENT_CONFIG_SCHEMA.get_key(key_name)
         if not key_def:
             continue
-        
+
         # Check if key is set (project first, then global)
         value = None
         scope_str = ""
@@ -1568,14 +1568,14 @@ def config_list_keys() -> None:
             value = db.get_setting(key_name, scope="global")
             if value:
                 scope_str = "global"
-        
+
         if value:
             value_display = f"[green]{value}[/]"
         else:
             value_display = "[dim]UNSET[/]"
-        
+
         default_display = key_def.default_value or "[dim]UNSET[/]"
-        
+
         table.add_row(
             key_name,
             value_display,
@@ -1583,7 +1583,7 @@ def config_list_keys() -> None:
             default_display,
             f"[dim]{key_def.description}[/]",
         )
-    
+
     console.print(table)
 
 
@@ -1600,13 +1600,13 @@ def config_get(
         key: The configuration key
     """
     db = _get_config_db()
-    
+
     project_path = None
     try:
         _, project_path = _get_repo_info()
     except SystemExit:
         pass
-    
+
     # Check project scope first
     if project_path:
         project_value = db.get_setting(key, scope="project", project_path=project_path)
@@ -1616,7 +1616,7 @@ def config_get(
             if global_value and global_value != project_value:
                 console.print(f"[dim](overrides global: {global_value})[/]")
             return
-    
+
     # Show global value
     global_value = db.get_setting(key, scope="global")
     if global_value:
@@ -1643,12 +1643,12 @@ def config_list(
         _, project_path = _get_repo_info()
     except SystemExit:
         pass  # Not in a repo, that's ok
-    
+
     # Show Settings section
     console.print("[bold]Settings[/]")
-    
+
     settings_data = []
-    
+
     # Check docker_image setting
     for check_scope in (["project", "global"] if filter_scope is None else [filter_scope]):
         if check_scope == "project" and project_path:
@@ -1659,32 +1659,32 @@ def config_list(
             value = db.get_setting("docker_image", scope="global")
             if value:
                 settings_data.append(("docker_image", value, "global"))
-    
+
     if settings_data:
         from pi_docker_agent.config import CURRENT_CONFIG_SCHEMA
-        
+
         settings_table = Table(width=None, pad_edge=False)
         settings_table.add_column("Key", overflow="ignore")
         settings_table.add_column("Value", overflow="ignore")
         settings_table.add_column("Scope", justify="center", overflow="ignore")
         settings_table.add_column("Description", overflow="ignore")
-        
+
         for key, value, scope in settings_data:
             # Get description from schema
             config_key = CURRENT_CONFIG_SCHEMA.get_key(key)
             description = config_key.description if config_key else ""
-            
+
             settings_table.add_row(key, value, scope, f"[dim]{description}[/]")
-        
+
         console.print(settings_table)
     else:
         console.print("  [dim]No settings configured[/]")
-    
+
     console.print()
-    
+
     # Show Path Mappings section
     console.print("[bold]Path Mappings[/]")
-    
+
     # Get filtered mappings for display
     if filter_scope == "project":
         mappings = db.list_paths(scope="project", project_path=project_path)
@@ -1696,7 +1696,7 @@ def config_list(
             mappings = db.get_paths_for_project(project_path)
         else:
             mappings = db.list_paths(scope="global")
-    
+
     if not mappings:
         console.print("  [dim]No path mappings configured[/]")
         console.print("  [dim]Add one with: pda config add-path <local_path>[/]")
@@ -1705,7 +1705,7 @@ def config_list(
     # Get all mappings for override detection
     global_mappings = db.list_paths(scope="global")
     project_mappings = db.list_paths(scope="project", project_path=project_path) if project_path else []
-    
+
     table = Table(width=None, pad_edge=False)
     table.add_column("ID", justify="right", overflow="ignore")
     table.add_column("Local Path", overflow="ignore")
@@ -1716,11 +1716,11 @@ def config_list(
     for m in mappings:
         # Determine override status
         override_status = _get_override_indicator(m, global_mappings, project_mappings)
-        
+
         # Color paths based on override status
         local_path_str = str(m.local_path)
         container_path_str = str(m.container_path) if m.container_path else "-"
-        
+
         if override_status == "OVERRIDE":
             # This project mapping is overriding a global
             local_path_display = f"[green]{local_path_str}[/green]"
@@ -1735,7 +1735,7 @@ def config_list(
             # Show container path with resolved value in parens if different
             raw_path = m.container_path_raw or ""
             resolved_path = str(m.container_path) if m.container_path else ""
-            
+
             if raw_path and resolved_path and raw_path != resolved_path:
                 container_path_display = f"{raw_path} ({resolved_path})"
             elif raw_path:
