@@ -256,3 +256,133 @@ class TestImageSchemaCommands:
             if db:
                 db.close()
             cli_module._reset_config_db()
+
+
+class TestConnectCommand:
+    """Tests for the connect command."""
+
+    @patch("pi_docker_agent.cli._get_docker_client")
+    @patch("pi_docker_agent.cli._get_repo_info")
+    @patch("pi_docker_agent.cli._get_workspace_name")
+    @patch("pi_docker_agent.cli._container_exists")
+    @patch("pi_docker_agent.cli._is_container_running")
+    @patch("pi_docker_agent.cli.subprocess.run")
+    def test_connect_with_exec_flag(
+        self,
+        mock_run: MagicMock,
+        mock_running: MagicMock,
+        mock_exists: MagicMock,
+        mock_workspace: MagicMock,
+        mock_repo: MagicMock,
+        mock_docker: MagicMock,
+        tmp_path: Path,
+    ) -> None:
+        """Test connect command with --exec flag runs command without interactive shell."""
+        import pi_docker_agent.cli as cli_module
+        from pi_docker_agent.cli import connect
+        
+        # Set up mocks
+        mock_repo.return_value = ("test_repo", tmp_path)
+        mock_workspace.return_value = "test_repo_agent"
+        mock_exists.return_value = True
+        mock_running.return_value = True
+        
+        mock_client = MagicMock()
+        mock_client.images.get.return_value = MagicMock()
+        mock_docker.return_value = mock_client
+        
+        # Mock subprocess.run to return success
+        mock_run.return_value = MagicMock(returncode=0)
+        
+        db_path = tmp_path / "test.db"
+        cli_module._reset_config_db()
+        cli_module._DEBUG_DB_PATH = db_path
+        
+        db = None
+        try:
+            db = cli_module._get_config_db()
+            # Set required docker_image
+            db.set_setting("docker_image", "test-image:latest")
+            # Add required path mapping
+            (tmp_path / "config").mkdir(exist_ok=True)
+            db.add_path(
+                local_path=tmp_path / "config",
+                container_path="/home/pi/.config/pi/agent",
+                mode="ro",
+                scope="global",
+            )
+            
+            with pytest.raises(SystemExit) as exc_info:
+                connect(["ls", "-la"])
+            
+            # Should exit with subprocess return code
+            assert exc_info.value.code == 0
+            
+            # Verify docker exec was called with the command
+            mock_run.assert_called_once()
+            call_args = mock_run.call_args[0][0]
+            assert call_args[0:3] == ["docker", "exec", "pda-test_repo_agent"]
+            assert call_args[3:] == ["ls", "-la"]
+        finally:
+            if db:
+                db.close()
+            cli_module._reset_config_db()
+
+    @patch("pi_docker_agent.cli._get_docker_client")
+    @patch("pi_docker_agent.cli._get_repo_info")
+    @patch("pi_docker_agent.cli._get_workspace_name")
+    @patch("pi_docker_agent.cli._container_exists")
+    @patch("pi_docker_agent.cli._is_container_running")
+    @patch("pi_docker_agent.cli.subprocess.run")
+    def test_connect_exec_returns_error_code(
+        self,
+        mock_run: MagicMock,
+        mock_running: MagicMock,
+        mock_exists: MagicMock,
+        mock_workspace: MagicMock,
+        mock_repo: MagicMock,
+        mock_docker: MagicMock,
+        tmp_path: Path,
+    ) -> None:
+        """Test connect --exec returns the command's exit code on failure."""
+        import pi_docker_agent.cli as cli_module
+        from pi_docker_agent.cli import connect
+        
+        # Set up mocks
+        mock_repo.return_value = ("test_repo", tmp_path)
+        mock_workspace.return_value = "test_repo_agent"
+        mock_exists.return_value = True
+        mock_running.return_value = True
+        
+        mock_client = MagicMock()
+        mock_client.images.get.return_value = MagicMock()
+        mock_docker.return_value = mock_client
+        
+        # Mock subprocess.run to return failure
+        mock_run.return_value = MagicMock(returncode=1)
+        
+        db_path = tmp_path / "test.db"
+        cli_module._reset_config_db()
+        cli_module._DEBUG_DB_PATH = db_path
+        
+        db = None
+        try:
+            db = cli_module._get_config_db()
+            db.set_setting("docker_image", "test-image:latest")
+            (tmp_path / "config2").mkdir(exist_ok=True)
+            db.add_path(
+                local_path=tmp_path / "config2",
+                container_path="/home/pi/.config/pi/agent",
+                mode="ro",
+                scope="global",
+            )
+            
+            with pytest.raises(SystemExit) as exc_info:
+                connect(["false"])
+            
+            # Should exit with error code
+            assert exc_info.value.code == 1
+        finally:
+            if db:
+                db.close()
+            cli_module._reset_config_db()
