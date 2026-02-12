@@ -23,9 +23,54 @@ from pi_docker_agent.config import ConfigDB, Mode, Scope, resolve_container_path
 
 app = cyclopts.App(
     name="pda",
-    help="Pi Docker Agent - Manage pi-coding-agent containers",
+    help=(
+        "Pi Docker Agent - Manage pi-coding-agent containers\n\n"
+        "Debug Options:\n"
+        "  --db-path PATH    Path to config SQLite database (for testing)\n"
+        "  PDA_DB_PATH       Environment variable alternative to --db-path"
+    ),
 )
 console = Console(width=9999)
+
+# Debug configuration from environment
+_DEBUG_DB_PATH: Path | None = None
+
+
+def _get_config_db() -> ConfigDB:
+    """Get ConfigDB instance, using debug path if set via PDA_DB_PATH env var."""
+    global _DEBUG_DB_PATH
+    if _DEBUG_DB_PATH is None:
+        env_path = os.environ.get("PDA_DB_PATH")
+        if env_path:
+            _DEBUG_DB_PATH = Path(env_path)
+    if _DEBUG_DB_PATH is not None:
+        return ConfigDB(db_path=_DEBUG_DB_PATH)
+    return ConfigDB()
+
+
+# Parse debug flags before cyclopts handles the rest
+def _parse_debug_flags() -> None:
+    """Parse --db-path flag from sys.argv before main parsing."""
+    global _DEBUG_DB_PATH
+    args = sys.argv[1:]
+    i = 0
+    while i < len(args):
+        if args[i] == "--db-path" and i + 1 < len(args):
+            _DEBUG_DB_PATH = Path(args[i + 1])
+            # Remove these from sys.argv so cyclopts doesn't see them
+            sys.argv.pop(i + 1)
+            sys.argv.pop(i)
+            break
+        elif args[i].startswith("--db-path="):
+            _DEBUG_DB_PATH = Path(args[i].split("=", 1)[1])
+            sys.argv.pop(i)
+            break
+        i += 1
+
+
+# Run flag parsing at import time
+_parse_debug_flags()
+
 
 # Container configuration
 CONTAINER_PREFIX = "pda-"
@@ -511,7 +556,7 @@ def connect() -> None:
     client = _get_docker_client()
 
     # Get configured path mappings and docker image
-    db = ConfigDB()
+    db = _get_config_db()
     
     # Check docker_image is configured
     image = _get_docker_image(db, repo_root)
@@ -537,7 +582,7 @@ def connect() -> None:
     console.print(f"[dim]Container:[/] {container_name}")
 
     # Get configured path mappings
-    db = ConfigDB()
+    db = _get_config_db()
     path_mappings = db.get_paths_for_project(repo_root)
 
     if path_mappings:
@@ -749,7 +794,7 @@ def config_add_path(
             console.print("[red]Error:[/] Must be in a git repository for project-scoped paths")
             sys.exit(1)
 
-    db = ConfigDB()
+    db = _get_config_db()
     
     # Store container path
     container_path_raw = CONTAINER_PATH or f"/workspace/{LOCAL_PATH.name}"
@@ -826,7 +871,7 @@ def config_remove_path(
     Args:
         identifier: The ID (number) or local path of the mapping to remove
     """
-    db = ConfigDB()
+    db = _get_config_db()
     
     # Try to parse as ID first, otherwise treat as path
     mapping = None
@@ -930,7 +975,7 @@ def config_list_image_env(
     Args:
         --refresh: Force refresh from image, ignoring cached schema
     """
-    db = ConfigDB()
+    db = _get_config_db()
     
     # Get project path if in a repo
     project_path = None
@@ -1032,7 +1077,7 @@ def config_import_image_schema(
     Args:
         image: Docker image name (default: use configured image)
     """
-    db = ConfigDB()
+    db = _get_config_db()
     
     # Get image name
     if image is None:
@@ -1116,7 +1161,7 @@ def config_import_image_schema(
 @config_app.command(name="list-image-schemas", group=_image_config_group)
 def config_list_image_schemas() -> None:
     """List stored image environment schemas."""
-    db = ConfigDB()
+    db = _get_config_db()
     schemas = db.list_image_schemas()
     
     if not schemas:
@@ -1155,7 +1200,7 @@ def config_set(
         --global: Set globally (default: project-specific)
         --force: Allow setting unknown keys without validation
     """
-    db = ConfigDB()
+    db = _get_config_db()
     
     # Validate the key against schema
     is_valid, message = db.validate_config_key(key)
@@ -1193,7 +1238,7 @@ def config_list_keys() -> None:
     """List all valid configuration keys and their current values."""
     from pi_docker_agent.config import CURRENT_CONFIG_SCHEMA
     
-    db = ConfigDB()
+    db = _get_config_db()
     
     # Get project path if in a repo
     project_path = None
@@ -1262,7 +1307,7 @@ def config_get(
     Args:
         key: The configuration key
     """
-    db = ConfigDB()
+    db = _get_config_db()
     
     project_path = None
     try:
@@ -1298,7 +1343,7 @@ def config_list(
     Args:
         filter_scope: Filter by scope (global or project)
     """
-    db = ConfigDB()
+    db = _get_config_db()
 
     # For project scope filter, get current project
     project_path = None
@@ -1512,7 +1557,7 @@ def doctor(*, verbose: bool = False) -> None:
     check_results.append(("Docker connection", docker_ok, docker_details))
 
     # Check configuration
-    db = ConfigDB()
+    db = _get_config_db()
 
     # Get project path if in a repo
     project_path: Path | None = None
