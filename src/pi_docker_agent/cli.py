@@ -476,10 +476,10 @@ def _get_docker_image(db: ConfigDB, project_path: Path) -> str:
         console.print("[yellow]Please set the Docker image to use:[/]")
         console.print()
         console.print("  # Set globally (for all projects)")
-        console.print("  pda config set docker_image ghcr.io/mariozechner/pi-coding-agent:latest --global")
+        console.print("  pda config set docker_image <your-image>:<tag> --global")
         console.print()
         console.print("  # Or set for current project only")
-        console.print("  pda config set docker_image ghcr.io/mariozechner/pi-coding-agent:latest")
+        console.print("  pda config set docker_image <your-image>:<tag>")
         console.print()
         sys.exit(1)
     return image
@@ -584,9 +584,11 @@ def connect() -> None:
     )
     db.store_compose_file(repo_root, compose_yaml)
     
-    # Write compose file to disk
-    compose_file = workspace_dir / "docker-compose.yml"
-    compose_file.write_text(compose_yaml)
+    # Write compose file to temp location (required for docker compose -f)
+    import tempfile
+    with tempfile.NamedTemporaryFile(mode='w', suffix='.yml', delete=False) as f:
+        f.write(compose_yaml)
+        compose_file = Path(f.name)
 
     if _container_exists(client, container_name):
         if _is_container_running(client, container_name):
@@ -622,6 +624,9 @@ def connect() -> None:
             capture_output=True,
             text=True,
         )
+
+        # Clean up temp compose file
+        compose_file.unlink(missing_ok=True)
 
         if result.returncode != 0:
             console.print(f"[red]Error creating container:[/] {result.stderr}")
@@ -1227,9 +1232,9 @@ def config_list_keys() -> None:
         if value:
             value_display = f"[green]{value}[/]"
         else:
-            value_display = "[dim]unset[/]"
+            value_display = "[dim]UNSET[/]"
         
-        default_display = key_def.default_value or "[dim]none[/]"
+        default_display = key_def.default_value or "[dim]UNSET[/]"
         
         table.add_row(
             key_name,
