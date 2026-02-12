@@ -474,3 +474,204 @@ class TestCleanupCommand:
             if db:
                 db.close()
             cli_module._reset_config_db()
+
+
+class TestShellCommand:
+    """Tests for the shell command."""
+
+    @patch("pi_docker_agent.cli._get_docker_client")
+    @patch("pi_docker_agent.cli._get_repo_info")
+    @patch("pi_docker_agent.cli._get_workspace_name")
+    @patch("pi_docker_agent.cli._container_exists")
+    @patch("pi_docker_agent.cli._is_container_running")
+    @patch("pi_docker_agent.cli.subprocess.run")
+    def test_shell_starts_container_if_not_running(
+        self,
+        mock_run: MagicMock,
+        mock_running: MagicMock,
+        mock_exists: MagicMock,
+        mock_workspace: MagicMock,
+        mock_repo: MagicMock,
+        mock_docker: MagicMock,
+        tmp_path: Path,
+    ) -> None:
+        """Test shell starts container if it exists but is stopped."""
+        import pi_docker_agent.cli as cli_module
+        from pi_docker_agent.cli import shell
+        
+        mock_repo.return_value = ("test_repo", tmp_path)
+        mock_workspace.return_value = "test_repo_agent"
+        mock_exists.return_value = True
+        mock_running.return_value = False  # Container exists but stopped
+        
+        mock_client = MagicMock()
+        mock_container = MagicMock()
+        mock_client.containers.get.return_value = mock_container
+        mock_client.images.get.return_value = MagicMock()
+        mock_docker.return_value = mock_client
+        
+        # Create expected workspace directory (as sibling to repo root)
+        (tmp_path.parent / "test_repo_agent").mkdir(parents=True, exist_ok=True)
+        
+        db_path = tmp_path / "test.db"
+        cli_module._reset_config_db()
+        cli_module._DEBUG_DB_PATH = db_path
+        
+        db = None
+        try:
+            db = cli_module._get_config_db()
+            db.set_setting("docker_image", "test-image:latest")
+            (tmp_path / "config").mkdir(exist_ok=True)
+            db.add_path(
+                local_path=tmp_path / "config",
+                container_path="/home/pi/.config/pi/agent",
+                mode="ro",
+                scope="global",
+            )
+            
+            # Mock the interactive bash exec
+            mock_run.return_value = MagicMock(returncode=0)
+            
+            shell()
+            
+            # Verify container was started
+            mock_container.start.assert_called_once()
+            # Verify docker exec was called for interactive shell
+            mock_run.assert_called_once()
+            call_args = mock_run.call_args[0][0]
+            assert call_args[0:4] == ["docker", "exec", "-it", "pda-test_repo_agent"]
+        finally:
+            if db:
+                db.close()
+            cli_module._reset_config_db()
+
+    @patch("pi_docker_agent.cli._get_docker_client")
+    @patch("pi_docker_agent.cli._get_repo_info")
+    @patch("pi_docker_agent.cli._get_workspace_name")
+    @patch("pi_docker_agent.cli._container_exists")
+    @patch("pi_docker_agent.cli.subprocess.run")
+    def test_shell_creates_container_if_not_exists(
+        self,
+        mock_run: MagicMock,
+        mock_exists: MagicMock,
+        mock_workspace: MagicMock,
+        mock_repo: MagicMock,
+        mock_docker: MagicMock,
+        tmp_path: Path,
+    ) -> None:
+        """Test shell creates container if it doesn't exist."""
+        import pi_docker_agent.cli as cli_module
+        from pi_docker_agent.cli import shell
+        
+        mock_repo.return_value = ("test_repo", tmp_path)
+        mock_workspace.return_value = "test_repo_agent"
+        mock_exists.return_value = False  # Container doesn't exist
+        
+        mock_client = MagicMock()
+        mock_client.images.get.return_value = MagicMock()
+        mock_docker.return_value = mock_client
+        
+        # Mock docker compose up command
+        mock_run.return_value = MagicMock(returncode=0)
+        
+        # Create expected workspace directory (as sibling to repo root)
+        (tmp_path.parent / "test_repo_agent").mkdir(parents=True, exist_ok=True)
+        
+        db_path = tmp_path / "test.db"
+        cli_module._reset_config_db()
+        cli_module._DEBUG_DB_PATH = db_path
+        
+        db = None
+        try:
+            db = cli_module._get_config_db()
+            db.set_setting("docker_image", "test-image:latest")
+            (tmp_path / "config").mkdir(exist_ok=True)
+            db.add_path(
+                local_path=tmp_path / "config",
+                container_path="/home/pi/.config/pi/agent",
+                mode="ro",
+                scope="global",
+            )
+            
+            shell()
+            
+            # Verify docker compose up was called
+            mock_run.assert_called()
+            # Check that one of the calls was docker compose up
+            compose_calls = [call for call in mock_run.call_args_list 
+                           if len(call[0][0]) > 2 and call[0][0][0:2] == ["docker", "compose"]]
+            assert len(compose_calls) > 0
+        finally:
+            if db:
+                db.close()
+            cli_module._reset_config_db()
+
+
+class TestEnsureContainerRunning:
+    """Tests for _ensure_container_running function."""
+
+    @patch("pi_docker_agent.cli._get_docker_client")
+    def test_ensure_container_image_not_found(
+        self,
+        mock_docker: MagicMock,
+        tmp_path: Path,
+    ) -> None:
+        """Test _ensure_container_running exits if image not found locally."""
+        import pi_docker_agent.cli as cli_module
+        from pi_docker_agent.cli import _ensure_container_running
+        from docker.errors import NotFound
+        
+        mock_client = MagicMock()
+        mock_client.images.get.side_effect = NotFound("Image not found")
+        mock_docker.return_value = mock_client
+        
+        db_path = tmp_path / "test.db"
+        cli_module._reset_config_db()
+        cli_module._DEBUG_DB_PATH = db_path
+        
+        db = None
+        try:
+            db = cli_module._get_config_db()
+            db.set_setting("docker_image", "test-image:latest")
+            
+            with pytest.raises(SystemExit) as exc_info:
+                _ensure_container_running(tmp_path, "test_workspace")
+            
+            assert exc_info.value.code == 1
+        finally:
+            if db:
+                db.close()
+            cli_module._reset_config_db()
+
+    @patch("pi_docker_agent.cli._get_docker_client")
+    def test_ensure_container_missing_required_paths(
+        self,
+        mock_docker: MagicMock,
+        tmp_path: Path,
+    ) -> None:
+        """Test _ensure_container_running exits if required paths not mapped."""
+        import pi_docker_agent.cli as cli_module
+        from pi_docker_agent.cli import _ensure_container_running
+        
+        mock_client = MagicMock()
+        mock_client.images.get.return_value = MagicMock()
+        mock_docker.return_value = mock_client
+        
+        db_path = tmp_path / "test.db"
+        cli_module._reset_config_db()
+        cli_module._DEBUG_DB_PATH = db_path
+        
+        db = None
+        try:
+            db = cli_module._get_config_db()
+            db.set_setting("docker_image", "test-image:latest")
+            # No path mappings added - should fail
+            
+            with pytest.raises(SystemExit) as exc_info:
+                _ensure_container_running(tmp_path, "test_workspace")
+            
+            assert exc_info.value.code == 1
+        finally:
+            if db:
+                db.close()
+            cli_module._reset_config_db()
