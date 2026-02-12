@@ -625,11 +625,11 @@ def cleanup() -> None:
 # Command groups for config subcommand
 _config_commands_group = cyclopts.Group("Configuration", sort_key=1)
 _container_commands_group = cyclopts.Group("Container Configuration", sort_key=2)
-_development_group = cyclopts.Group("Development", sort_key=3)
+_image_config_group = cyclopts.Group("Image Configuration", sort_key=3)
 
 config_app = cyclopts.App(
     name="config",
-    help="Manage pda configuration",
+    help="Manage pda configuration.",
 )
 
 
@@ -677,7 +677,7 @@ def config_add_path(
     
     # Look up image schema for env var resolution
     image = db.get_docker_image(project_path)
-    schema = db.get_image_schema(image)
+    schema = db.get_image_schema_by_name(image)
     
     # Resolve env vars using schema if available
     container_path_resolved, unresolved_vars = resolve_container_path(
@@ -896,7 +896,7 @@ def config_list_image_env() -> None:
         sys.exit(1)
 
 
-@config_app.command(name="import-image-schema", group=_development_group)
+@config_app.command(name="import-image-schema", group=_image_config_group)
 def config_import_image_schema(
     image: str | None = None,
     /,
@@ -904,7 +904,7 @@ def config_import_image_schema(
     """Import environment variable schema from a Docker image.
     
     Inspects the image and stores its environment variables in the database
-    for use in path resolution.
+    for use in path resolution. Uses image ID (hash) as the key.
     
     Args:
         image: Docker image name (default: use configured image)
@@ -922,19 +922,30 @@ def config_import_image_schema(
     
     console.print(f"[bold]Importing schema from:[/] {image}")
     
-    # Inspect image
+    # Inspect image to get both ID and env vars
     try:
         import subprocess
-        result = subprocess.run(
+        import json
+        
+        # Get image ID
+        id_result = subprocess.run(
+            ["docker", "inspect", "--format", "{{json .Id}}", image],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        image_id = json.loads(id_result.stdout)
+        
+        # Get env vars
+        env_result = subprocess.run(
             ["docker", "inspect", "--format", "{{json .Config.Env}}", image],
             capture_output=True,
             text=True,
             check=True,
         )
-        import json
         from pi_docker_agent.config import ImageEnvSchema, ImageEnvVar
         
-        env_list = json.loads(result.stdout)
+        env_list = json.loads(env_result.stdout)
         
         # Build schema
         schema = ImageEnvSchema(image_name=image)
@@ -954,10 +965,11 @@ def config_import_image_schema(
                         default_value=value,
                     )
         
-        # Store schema
-        db.store_image_schema(image, schema)
+        # Store schema with image_id as key
+        db.store_image_schema(image_id, image, schema)
         
         console.print(f"[green]✓ Stored schema for {image}[/]")
+        console.print(f"  Image ID: {image_id[:19]}...")
         console.print(f"  Variables: {len(schema.vars)}")
         
         # Show resolved vars
@@ -978,7 +990,7 @@ def config_import_image_schema(
         sys.exit(1)
 
 
-@config_app.command(name="list-image-schemas", group=_development_group)
+@config_app.command(name="list-image-schemas", group=_image_config_group)
 def config_list_image_schemas() -> None:
     """List stored image environment schemas."""
     db = ConfigDB()
@@ -989,9 +1001,17 @@ def config_list_image_schemas() -> None:
         console.print("[dim]Use 'pda config import-image-schema <image>' to import[/]")
         return
     
-    console.print("[bold]Stored image schemas:[/]")
-    for image_name, version in schemas:
-        console.print(f"  {image_name} (schema v{version})")
+    table = Table()
+    table.add_column("Image Name", overflow="fold")
+    table.add_column("Image ID", overflow="fold")
+    table.add_column("Schema Version", justify="center")
+    
+    for image_id, image_name, version in schemas:
+        # Truncate image ID for display
+        short_id = image_id[:19] + "..." if len(image_id) > 19 else image_id
+        table.add_row(image_name, short_id, f"v{version}")
+    
+    console.print(table)
 
 
 @config_app.command(name="set", group=_config_commands_group)
@@ -1133,7 +1153,8 @@ def config_list(
     
     # Show Settings section
     console.print("[bold]Settings[/]")
-    settings_shown = False
+    
+    settings_data = []
     
     # Check docker_image setting
     for check_scope in (["project", "global"] if scope_filter is None else [scope_filter]):
@@ -1142,20 +1163,26 @@ def config_list(
             if value:
                 global_val = db.get_setting("docker_image", scope="global")
                 if scope_filter is None and global_val and global_val != value:
-                    console.print(f"  docker_image = {value} [dim](project, overrides global: {global_val})[/]")
+                    settings_data.append(("docker_image", value, "project", f"overrides global: {global_val}"))
                 else:
-                    console.print(f"  docker_image = {value} [dim](project)[/]")
-                settings_shown = True
+                    settings_data.append(("docker_image", value, "project", ""))
         elif check_scope == "global":
             value = db.get_setting("docker_image", scope="global")
             if value:
-                console.print(f"  docker_image = {value} [dim](global)[/]")
-                settings_shown = True
+                settings_data.append(("docker_image", value, "global", ""))
     
-    # Show other settings
-    # (can be extended as more settings are added)
-    
-    if not settings_shown:
+    if settings_data:
+        settings_table = Table()
+        settings_table.add_column("Key", overflow="fold")
+        settings_table.add_column("Value", overflow="fold")
+        settings_table.add_column("Scope", justify="center")
+        settings_table.add_column("Notes", overflow="fold")
+        
+        for key, value, scope, notes in settings_data:
+            settings_table.add_row(key, value, scope, f"[dim]{notes}[/]" if notes else "")
+        
+        console.print(settings_table)
+    else:
         console.print("  [dim]No settings configured[/]")
     
     console.print()

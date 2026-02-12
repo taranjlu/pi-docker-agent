@@ -168,7 +168,7 @@ class PathMapping:
 class ConfigDB:
     """SQLite-backed configuration database."""
 
-    SCHEMA_VERSION = 3
+    SCHEMA_VERSION = 4
 
     def __init__(self, db_path: Path | None = None) -> None:
         """Initialize the config database.
@@ -219,6 +219,10 @@ class ConfigDB:
         # Migration 2 -> 3: Add image_schemas table
         if current_version < 3:
             self._migrate_v2_to_v3()
+
+        # Migration 3 -> 4: Update image_schemas to use image_id as key
+        if current_version < 4:
+            self._migrate_v3_to_v4()
 
         self._set_version(self.SCHEMA_VERSION)
 
@@ -447,7 +451,9 @@ CREATE TABLE schema_history (
             conn.commit()
 
     def _migrate_v2_to_v3(self) -> None:
-        """Migrate from v2 to v3: Add image_schemas table."""
+        """Migrate from v2 to v3: Add image_schemas table (legacy - image_name as PK)."""
+        # This migration originally created the table with image_name as PK.
+        # v3->v4 migrates to the new structure.
         with sqlite3.connect(self.db_path) as conn:
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS image_schemas (
@@ -457,6 +463,41 @@ CREATE TABLE schema_history (
                     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 )
             """)
+            conn.commit()
+
+    def _migrate_v3_to_v4(self) -> None:
+        """Migrate from v3 to v4: Update image_schemas to use image_id as key."""
+        with sqlite3.connect(self.db_path) as conn:
+            # Check if table exists with old structure
+            cursor = conn.execute("""
+                SELECT name FROM sqlite_master
+                WHERE type='table' AND name='image_schemas'
+            """)
+            if cursor.fetchone():
+                # Check if it has the old structure (image_name as PK)
+                cursor = conn.execute("PRAGMA table_info(image_schemas)")
+                columns = {row[1] for row in cursor.fetchall()}
+                
+                if "image_name" in columns and "image_id" not in columns:
+                    # Old structure - need to migrate
+                    # Rename old table
+                    conn.execute("ALTER TABLE image_schemas RENAME TO image_schemas_old")
+                    
+                    # Create new table with correct structure
+                    conn.execute("""
+                        CREATE TABLE image_schemas (
+                            image_id TEXT PRIMARY KEY,
+                            image_name TEXT NOT NULL,
+                            schema_json TEXT NOT NULL,
+                            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                        )
+                    """)
+                    
+                    # Note: We can't migrate old data since we don't have image IDs.
+                    # The old data is dropped - users will need to re-import schemas.
+                    conn.execute("DROP TABLE image_schemas_old")
+                    
             conn.commit()
 
     def _init_db(self) -> None:
@@ -493,10 +534,11 @@ CREATE TABLE schema_history (
                     PRIMARY KEY (key, scope, project_path)
                 )
             """)
-            # Table for image environment schemas
+            # Table for image environment schemas (keyed by image_id/hash)
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS image_schemas (
-                    image_name TEXT PRIMARY KEY,
+                    image_id TEXT PRIMARY KEY,
+                    image_name TEXT NOT NULL,
                     schema_json TEXT NOT NULL,
                     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
@@ -818,54 +860,76 @@ CREATE TABLE schema_history (
         # Fall back to global
         return self.get_setting("docker_image", scope="global") or default
 
-    def store_image_schema(self, image_name: str, schema: ImageEnvSchema) -> None:
+    def store_image_schema(self, image_id: str, image_name: str, schema: ImageEnvSchema) -> None:
         """Store the environment schema for a Docker image.
         
         Args:
-            image_name: The Docker image name
+            image_id: The Docker image ID/hash (e.g., sha256:abc123...)
+            image_name: The Docker image name/tag
             schema: The ImageEnvSchema to store
         """
         with sqlite3.connect(self.db_path) as conn:
             conn.execute(
-                """INSERT INTO image_schemas (image_name, schema_json, updated_at)
-                   VALUES (?, ?, CURRENT_TIMESTAMP)
-                   ON CONFLICT(image_name) DO UPDATE SET
+                """INSERT INTO image_schemas (image_id, image_name, schema_json, updated_at)
+                   VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+                   ON CONFLICT(image_id) DO UPDATE SET
+                       image_name = excluded.image_name,
                        schema_json = excluded.schema_json,
                        updated_at = CURRENT_TIMESTAMP""",
-                (image_name, schema.model_dump_json()),
+                (image_id, image_name, schema.model_dump_json()),
             )
             conn.commit()
 
-    def get_image_schema(self, image_name: str) -> ImageEnvSchema | None:
+    def get_image_schema(self, image_id: str) -> ImageEnvSchema | None:
         """Get the stored environment schema for a Docker image.
         
         Args:
-            image_name: The Docker image name
+            image_id: The Docker image ID/hash
             
         Returns:
             The ImageEnvSchema or None if not found
         """
         with sqlite3.connect(self.db_path) as conn:
             row = conn.execute(
-                "SELECT schema_json FROM image_schemas WHERE image_name = ?",
+                "SELECT schema_json FROM image_schemas WHERE image_id = ?",
+                (image_id,),
+            ).fetchone()
+            if row:
+                return ImageEnvSchema.model_validate_json(row[0])
+            return None
+
+    def get_image_schema_by_name(self, image_name: str) -> ImageEnvSchema | None:
+        """Get the stored environment schema for a Docker image by name.
+        
+        Looks up the most recent schema for the given image name.
+        
+        Args:
+            image_name: The Docker image name/tag
+            
+        Returns:
+            The ImageEnvSchema or None if not found
+        """
+        with sqlite3.connect(self.db_path) as conn:
+            row = conn.execute(
+                "SELECT schema_json FROM image_schemas WHERE image_name = ? ORDER BY updated_at DESC LIMIT 1",
                 (image_name,),
             ).fetchone()
             if row:
                 return ImageEnvSchema.model_validate_json(row[0])
             return None
 
-    def list_image_schemas(self) -> list[tuple[str, str]]:
+    def list_image_schemas(self) -> list[tuple[str, str, str]]:
         """List all stored image schemas.
         
         Returns:
-            List of (image_name, version) tuples
+            List of (image_id, image_name, version) tuples
         """
         with sqlite3.connect(self.db_path) as conn:
             rows = conn.execute(
-                """SELECT image_name, json_extract(schema_json, '$.version') as version
+                """SELECT image_id, image_name, json_extract(schema_json, '$.version') as version
                    FROM image_schemas ORDER BY image_name"""
             ).fetchall()
-            return [(row[0], row[1]) for row in rows]
+            return [(row[0], row[1], row[2]) for row in rows]
 
     def get_stored_config_schema(self) -> ConfigSchema | None:
         """Get the stored config schema for this database.
