@@ -196,7 +196,7 @@ class PathMapping:
 class ConfigDB:
     """SQLite-backed configuration database."""
 
-    SCHEMA_VERSION = 5
+    SCHEMA_VERSION = 6
 
     def __init__(self, db_path: Path | None = None) -> None:
         """Initialize the config database.
@@ -285,6 +285,10 @@ class ConfigDB:
         # Migration 4 -> 5: Add compose_files table
         if current_version < 5:
             self._migrate_v4_to_v5()
+
+        # Migration 5 -> 6: Add bypass_containers table
+        if current_version < 6:
+            self._migrate_v5_to_v6()
 
         self._set_version(self.SCHEMA_VERSION)
 
@@ -571,6 +575,21 @@ CREATE TABLE schema_history (
                     compose_yaml TEXT NOT NULL,
                     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
+            conn.commit()
+
+    def _migrate_v5_to_v6(self) -> None:
+        """Migrate from v5 to v6: Add bypass_containers table."""
+        with self._connect() as conn:
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS bypass_containers (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    project_path TEXT NOT NULL,
+                    container_name TEXT NOT NULL,
+                    workspace_name TEXT NOT NULL,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    UNIQUE(project_path, container_name)
                 )
             """)
             conn.commit()
@@ -1050,6 +1069,59 @@ CREATE TABLE schema_history (
                 (str(project_path),),
             ).fetchone()
             return row[0] if row else None
+
+    def store_bypass_container(
+        self, project_path: Path, container_name: str, workspace_name: str
+    ) -> None:
+        """Store a bypass container for cleanup tracking.
+        
+        Args:
+            project_path: The project root path
+            container_name: The Docker container name
+            workspace_name: The jj workspace name used
+        """
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO bypass_containers 
+                (project_path, container_name, workspace_name)
+                VALUES (?, ?, ?)
+                """,
+                (str(project_path), container_name, workspace_name),
+            )
+            conn.commit()
+
+    def get_bypass_containers(self, project_path: Path) -> list[dict[str, str]]:
+        """Get all bypass containers for a project.
+        
+        Args:
+            project_path: The project root path
+            
+        Returns:
+            List of dicts with container_name and workspace_name
+        """
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT container_name, workspace_name FROM bypass_containers WHERE project_path = ?",
+                (str(project_path),),
+            ).fetchall()
+            return [
+                {"container_name": row[0], "workspace_name": row[1]} for row in rows
+            ]
+
+    def remove_bypass_container(self, project_path: Path, container_name: str) -> None:
+        """Remove a bypass container from tracking.
+        
+        Args:
+            project_path: The project root path
+            container_name: The Docker container name
+        """
+        with self._connect() as conn:
+            conn.execute(
+                "DELETE FROM bypass_containers WHERE project_path = ? AND container_name = ?",
+                (str(project_path), container_name),
+            )
+            conn.commit()
 
     def get_stored_config_schema(self) -> ConfigSchema | None:
         """Get the stored config schema for this database.

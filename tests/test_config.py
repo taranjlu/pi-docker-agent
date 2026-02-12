@@ -353,10 +353,10 @@ class TestDatabaseMigrations:
 
     def test_database_version(self, config_db: ConfigDB) -> None:
         """Test that database is at correct schema version."""
-        assert config_db.SCHEMA_VERSION == 5
+        assert config_db.SCHEMA_VERSION == 6
         
         version = config_db._get_version()
-        assert version == 5
+        assert version == 6
 
     def test_database_initialization(self, temp_db_path: Path) -> None:
         """Test that new database is properly initialized."""

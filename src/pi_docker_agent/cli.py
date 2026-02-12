@@ -533,6 +533,9 @@ def _resolve_workspace(
         if response in ("", "y", "yes"):
             if _create_agent_workspace(expected_workspace, repo_root):
                 console.print(f"[green]Workspace '{expected_workspace}' created[/]")
+                # Show warning about connecting from current workspace
+                if current_workspace != expected_workspace:
+                    console.print(f"[yellow]Warning:[/] Connecting to '{expected_workspace}' from '{current_workspace}'")
                 return expected_workspace, expected_path
             else:
                 sys.exit(1)
@@ -694,12 +697,14 @@ def _get_docker_image(db: ConfigDB, project_path: Path) -> str:
 def _ensure_container_running(
     repo_root: Path,
     workspace_name: str,
+    bypass_mode: bool = False,
 ) -> str:
     """Ensure the container exists and is running, returning the container name.
     
     Args:
         repo_root: Path to the repository root
         workspace_name: Name of the jj workspace
+        bypass_mode: If True, this is a bypass container (different workspace than expected)
         
     Returns:
         The container name
@@ -829,6 +834,11 @@ def _ensure_container_running(
 
         console.print("[green]Container created and started[/]")
 
+        # Track bypass containers for cleanup
+        if bypass_mode:
+            db.store_bypass_container(repo_root, container_name, workspace_name)
+            console.print(f"[dim]Note:[/] Container tracked as bypass container for cleanup")
+
     return container_name
 
 
@@ -861,8 +871,9 @@ def shell(
         repo_name, repo_root, current_workspace, db, skip_workspace_check
     )
 
-    # Ensure container is running
-    container_name = _ensure_container_running(repo_root, workspace_name)
+    # Ensure container is running (pass bypass_mode if using non-standard workspace)
+    bypass_mode = skip_workspace_check and (current_workspace != _get_expected_workspace_name(repo_name, db))
+    container_name = _ensure_container_running(repo_root, workspace_name, bypass_mode)
 
     # Interactive shell
     console.print()
@@ -913,8 +924,9 @@ def run(
         repo_name, repo_root, current_workspace, db, skip_workspace_check
     )
 
-    # Ensure container is running
-    container_name = _ensure_container_running(repo_root, workspace_name)
+    # Ensure container is running (pass bypass_mode if using non-standard workspace)
+    bypass_mode = skip_workspace_check and (current_workspace != _get_expected_workspace_name(repo_name, db))
+    container_name = _ensure_container_running(repo_root, workspace_name, bypass_mode)
 
     # Execute command and exit
     console.print()
@@ -936,8 +948,15 @@ def _connect_alias() -> None:
 
 
 @app.command
-def cleanup() -> None:
-    """Remove the pi-coding-agent container for the current repo."""
+def cleanup(
+    *,
+    all_bypass: Annotated[bool, Parameter(name="--all-bypass")] = False,
+) -> None:
+    """Remove the pi-coding-agent container for the current repo.
+    
+    Args:
+        all_bypass: Also clean up all bypass containers for this repo
+    """
     # Get repo info
     repo_name, repo_root = _get_repo_info()
 
@@ -955,26 +974,54 @@ def cleanup() -> None:
 
     # Get Docker client
     client = _get_docker_client()
+    db = _get_config_db()
 
-    if not _container_exists(client, container_name):
+    # Clean up main container
+    if _container_exists(client, container_name):
+        try:
+            container = client.containers.get(container_name)
+
+            if container.status == "running":
+                console.print("[yellow]Stopping container...[/]")
+                container.stop()
+
+            console.print("[yellow]Removing container...[/]")
+            container.remove()
+
+            console.print("[green]✓ Container removed[/]")
+
+        except Exception as e:
+            console.print(f"[red]Error:[/] {e}")
+            sys.exit(1)
+    else:
         console.print("[yellow]Container does not exist, nothing to cleanup[/]")
-        return
 
-    try:
-        container = client.containers.get(container_name)
-
-        if container.status == "running":
-            console.print("[yellow]Stopping container...[/]")
-            container.stop()
-
-        console.print("[yellow]Removing container...[/]")
-        container.remove()
-
-        console.print("[green]✓ Container removed[/]")
-
-    except Exception as e:
-        console.print(f"[red]Error:[/] {e}")
-        sys.exit(1)
+    # Clean up bypass containers if requested
+    if all_bypass:
+        bypass_containers = db.get_bypass_containers(repo_root)
+        if bypass_containers:
+            console.print()
+            console.print(f"[dim]Cleaning up {len(bypass_containers)} bypass container(s)...[/]")
+            for bc in bypass_containers:
+                bc_name = bc["container_name"]
+                bc_workspace = bc["workspace_name"]
+                if _container_exists(client, bc_name):
+                    try:
+                        container = client.containers.get(bc_name)
+                        if container.status == "running":
+                            console.print(f"[yellow]  Stopping {bc_name}...[/]")
+                            container.stop()
+                        console.print(f"[yellow]  Removing {bc_name}...[/]")
+                        container.remove()
+                        console.print(f"[green]  ✓ Removed {bc_name}[/]")
+                    except Exception as e:
+                        console.print(f"[red]  ✗ Error removing {bc_name}: {e}[/]")
+                else:
+                    console.print(f"[dim]  {bc_name} does not exist[/]")
+                # Remove from tracking regardless of whether it existed
+                db.remove_bypass_container(repo_root, bc_name)
+        else:
+            console.print("[dim]No bypass containers to clean up[/]")
 
     console.print()
     console.print("[dim]Note: Workspace data is preserved[/]")
