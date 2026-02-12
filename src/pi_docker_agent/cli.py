@@ -458,6 +458,8 @@ def _is_default_or_single_workspace() -> bool:
 def _create_agent_workspace(expected_name: str, repo_root: Path) -> bool:
     """Create the agent workspace using jj workspace add.
     
+    The workspace is created as a sibling to the original repo (same parent directory).
+    
     Args:
         expected_name: Name for the new workspace
         repo_root: Repository root path
@@ -466,8 +468,8 @@ def _create_agent_workspace(expected_name: str, repo_root: Path) -> bool:
         True if workspace was created successfully
     """
     try:
-        # Create the workspace directory
-        workspace_dir = repo_root / "workspaces" / expected_name
+        # Create the workspace directory as a sibling to repo_root
+        workspace_dir = repo_root.parent / expected_name
         workspace_dir.mkdir(parents=True, exist_ok=True)
         
         # Create the jj workspace
@@ -492,11 +494,14 @@ def _resolve_workspace(
 ) -> tuple[str, Path]:
     """Resolve which workspace to use, handling creation and warnings.
     
+    The expected workspace is located as a sibling to the repo root.
+    
     Returns:
         Tuple of (workspace_name, workspace_root_path)
     """
     expected_workspace = _get_expected_workspace_name(repo_name, db)
-    expected_path = repo_root / "workspaces" / expected_workspace
+    # Expected workspace is a sibling to repo_root, not inside it
+    expected_path = repo_root.parent / expected_workspace
     
     if skip_workspace_check:
         # Use current workspace, just warn if not expected
@@ -622,6 +627,13 @@ def _generate_compose_file(
 
     volumes_yaml = "\n".join(volumes) if volumes else "      # No additional volumes"
 
+    # Calculate workspace path - agent workspaces are siblings to repo_root
+    db_for_suffix = db
+    suffix = db_for_suffix.get_setting("workspace_suffix") or "agent"
+    repo_name = repo_root.name
+    expected_workspace = f"{repo_name}_{suffix}"
+    workspace_path = repo_root.parent / expected_workspace
+
     return f"""services:
   agent:
     image: {image}
@@ -635,7 +647,7 @@ def _generate_compose_file(
       - PDA_WORKSPACE_PATH=/workspace
     volumes:
 {volumes_yaml}
-      - {repo_root}/workspaces/agent:/workspace
+      - {workspace_path}:/workspace
     stdin_open: true
     tty: true
     command: ["{shell}"]
@@ -948,15 +960,8 @@ def _connect_alias() -> None:
 
 
 @app.command
-def cleanup(
-    *,
-    all_bypass: Annotated[bool, Parameter(name="--all-bypass")] = False,
-) -> None:
-    """Remove the pi-coding-agent container for the current repo.
-    
-    Args:
-        all_bypass: Also clean up all bypass containers for this repo
-    """
+def cleanup() -> None:
+    """Remove the pi-coding-agent container for the current repo."""
     # Get repo info
     repo_name, repo_root = _get_repo_info()
 
@@ -996,15 +1001,18 @@ def cleanup(
     else:
         console.print("[yellow]Container does not exist, nothing to cleanup[/]")
 
-    # Clean up bypass containers if requested
-    if all_bypass:
-        bypass_containers = db.get_bypass_containers(repo_root)
-        if bypass_containers:
-            console.print()
-            console.print(f"[dim]Cleaning up {len(bypass_containers)} bypass container(s)...[/]")
+    # Check for bypass containers and prompt to clean them up
+    bypass_containers = db.get_bypass_containers(repo_root)
+    if bypass_containers:
+        console.print()
+        console.print(f"[yellow]Found {len(bypass_containers)} bypass container(s):[/]")
+        for bc in bypass_containers:
+            console.print(f"  - {bc['container_name']} (workspace: {bc['workspace_name']})")
+        console.print()
+        response = input("Also clean up bypass containers? [y/N]: ").strip().lower()
+        if response in ("y", "yes"):
             for bc in bypass_containers:
                 bc_name = bc["container_name"]
-                bc_workspace = bc["workspace_name"]
                 if _container_exists(client, bc_name):
                     try:
                         container = client.containers.get(bc_name)
@@ -1020,12 +1028,10 @@ def cleanup(
                     console.print(f"[dim]  {bc_name} does not exist[/]")
                 # Remove from tracking regardless of whether it existed
                 db.remove_bypass_container(repo_root, bc_name)
-        else:
-            console.print("[dim]No bypass containers to clean up[/]")
 
     console.print()
     console.print("[dim]Note: Workspace data is preserved[/]")
-    console.print(f"[dim]Agent workspace:[/] {repo_root / 'workspaces' / 'agent'}")
+    console.print(f"[dim]Agent workspace:[/] {repo_root.parent / (repo_name + '_agent')}")
 
 
 # =============================================================================

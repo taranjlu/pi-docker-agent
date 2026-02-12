@@ -63,13 +63,9 @@ pda cleanup
 ```
 
 This stops and removes the Docker container but preserves:
-- Your workspace at `workspaces/agent/`
+- Your workspace at `{repo_name}_agent/`
 
-To also clean up containers created with `--skip-workspace-check`:
-
-```bash
-pda cleanup --all-bypass
-```
+If you have containers created with `--skip-workspace-check`, you'll be prompted to clean those up as well.
 
 ## Workspace Management
 
