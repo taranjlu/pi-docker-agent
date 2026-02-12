@@ -24,6 +24,5 @@ docker/config/pi/agent/sessions/
 docker/config/pi/agent/settings.json
 
 # Coverage
-.coverage
+.coverage*
 htmlcov/
-.coverage.*
