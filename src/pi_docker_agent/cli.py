@@ -559,8 +559,14 @@ def _get_docker_image(db: ConfigDB, project_path: Path) -> str:
 
 
 @app.command
-def connect() -> None:
-    """Connect to a pi-coding-agent container for the current repo."""
+def connect(
+    exec_command: Annotated[list[str] | None, Parameter(name="--exec")] = None,
+) -> None:
+    """Connect to a pi-coding-agent container for the current repo.
+    
+    Args:
+        exec_command: Command to execute inside the container (container stays running after exit)
+    """
     # Get repo info
     repo_name, repo_root = _get_repo_info()
     console.print(f"[dim]Repository:[/] {repo_name}")
@@ -708,18 +714,25 @@ def connect() -> None:
         console.print("[green]Container created and started[/]")
 
     # Exec into container
-    console.print()
-    console.print("[dim]Connecting to container (exit with Ctrl+D or 'exit')[/]")
-    console.print()
+    if exec_command:
+        # Execute command and exit (non-interactive)
+        cmd = ["docker", "exec", container_name] + exec_command
+        result = subprocess.run(cmd)
+        sys.exit(result.returncode)
+    else:
+        # Interactive shell
+        console.print()
+        console.print("[dim]Connecting to container (exit with Ctrl+D or 'exit')][/]")
+        console.print()
 
-    subprocess.run(
-        ["docker", "exec", "-it", container_name, "/bin/bash"],
-    )
+        subprocess.run(
+            ["docker", "exec", "-it", container_name, "/bin/bash"],
+        )
 
-    console.print()
-    console.print("[dim]Disconnected from container (container still running)[/]")
-    console.print(f"[dim]To reconnect:[/] pda connect")
-    console.print(f"[dim]To stop:[/] pda cleanup")
+        console.print()
+        console.print("[dim]Disconnected from container (container still running)[/]")
+        console.print(f"[dim]To reconnect:[/] pda connect")
+        console.print(f"[dim]To stop:[/] pda cleanup")
 
 
 @app.command
