@@ -34,18 +34,44 @@ console = Console(width=9999)
 
 # Debug configuration from environment
 _DEBUG_DB_PATH: Path | None = None
+_config_db_instance: ConfigDB | None = None
 
 
 def _get_config_db() -> ConfigDB:
     """Get ConfigDB instance, using debug path if set via PDA_DB_PATH env var."""
-    global _DEBUG_DB_PATH
+    global _DEBUG_DB_PATH, _config_db_instance
+    if _config_db_instance is not None:
+        return _config_db_instance
     if _DEBUG_DB_PATH is None:
         env_path = os.environ.get("PDA_DB_PATH")
         if env_path:
             _DEBUG_DB_PATH = Path(env_path)
     if _DEBUG_DB_PATH is not None:
-        return ConfigDB(db_path=_DEBUG_DB_PATH)
-    return ConfigDB()
+        _config_db_instance = ConfigDB(db_path=_DEBUG_DB_PATH)
+    else:
+        _config_db_instance = ConfigDB()
+    return _config_db_instance
+
+
+def _cleanup_config_db() -> None:
+    """Close the global ConfigDB instance on exit."""
+    global _config_db_instance
+    if _config_db_instance is not None:
+        _config_db_instance.close()
+        _config_db_instance = None
+
+
+def _reset_config_db() -> None:
+    """Reset the global ConfigDB instance (for testing)."""
+    global _config_db_instance, _DEBUG_DB_PATH
+    if _config_db_instance is not None:
+        _config_db_instance.close()
+        _config_db_instance = None
+    _DEBUG_DB_PATH = None
+
+
+import atexit
+atexit.register(_cleanup_config_db)
 
 
 # Parse debug flags before cyclopts handles the rest

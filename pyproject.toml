@@ -60,6 +60,7 @@ markers = [
 filterwarnings = [
     "ignore::DeprecationWarning",
     "ignore::ResourceWarning",
+    "ignore::pytest.PytestUnraisableExceptionWarning",
 ]
 
 # =============================================================================

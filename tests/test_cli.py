@@ -116,7 +116,7 @@ class TestDebugFlag:
         import pi_docker_agent.cli as cli_module
         
         # Reset the debug path
-        cli_module._DEBUG_DB_PATH = None
+        cli_module._reset_config_db()
         
         db_file = tmp_path / "debug.db"
         
@@ -129,14 +129,14 @@ class TestDebugFlag:
             assert cli_module._DEBUG_DB_PATH == db_file
         finally:
             sys.argv = original_argv
-            cli_module._DEBUG_DB_PATH = None
+            cli_module._reset_config_db()
 
     def test_env_var_sets_db_path(self, tmp_path: Path, monkeypatch) -> None:
         """Test that PDA_DB_PATH environment variable sets the database path."""
         import pi_docker_agent.cli as cli_module
         
         # Reset state
-        cli_module._DEBUG_DB_PATH = None
+        cli_module._reset_config_db()
         monkeypatch.setenv("PDA_DB_PATH", str(tmp_path / "env.db"))
         
         db = None
@@ -149,13 +149,14 @@ class TestDebugFlag:
             if db:
                 db.close()
             # Cleanup
-            cli_module._DEBUG_DB_PATH = None
+            cli_module._reset_config_db()
 
     def test_get_config_db_uses_debug_path(self, tmp_path: Path) -> None:
         """Test _get_config_db returns ConfigDB with debug path."""
         import pi_docker_agent.cli as cli_module
         
         db_path = tmp_path / "test.db"
+        cli_module._reset_config_db()
         cli_module._DEBUG_DB_PATH = db_path
         
         try:
@@ -163,14 +164,14 @@ class TestDebugFlag:
             assert isinstance(db, ConfigDB)
             assert db.db_path == db_path
         finally:
-            cli_module._DEBUG_DB_PATH = None
+            cli_module._reset_config_db()
 
     def test_get_config_db_without_debug_path(self) -> None:
         """Test _get_config_db returns default ConfigDB when no debug path."""
         import pi_docker_agent.cli as cli_module
         
         # Ensure no debug path
-        cli_module._DEBUG_DB_PATH = None
+        cli_module._reset_config_db()
         
         # Clear any env var
         original_env = os.environ.pop("PDA_DB_PATH", None)

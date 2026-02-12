@@ -20,6 +20,7 @@ class TestDoctorCommand:
         
         # Set up a temp database
         db_path = tmp_path / "test.db"
+        cli_module._reset_config_db()
         cli_module._DEBUG_DB_PATH = db_path
         
         try:
@@ -34,7 +35,7 @@ class TestDoctorCommand:
                 # Doctor exits with 1 if checks fail, which is expected in test env
                 assert e.code in (0, 1)
         finally:
-            cli_module._DEBUG_DB_PATH = None
+            cli_module._reset_config_db()
 
     @patch("pi_docker_agent.cli._get_docker_client")
     @patch("pi_docker_agent.cli._get_repo_info")
@@ -57,6 +58,7 @@ class TestDoctorCommand:
         
         # Set temp database
         db_path = tmp_path / "test.db"
+        cli_module._reset_config_db()
         cli_module._DEBUG_DB_PATH = db_path
         
         try:
@@ -67,7 +69,7 @@ class TestDoctorCommand:
             except SystemExit:
                 pass  # Expected due to other failing checks
         finally:
-            cli_module._DEBUG_DB_PATH = None
+            cli_module._reset_config_db()
 
 
 class TestConfigCommands:
@@ -79,6 +81,7 @@ class TestConfigCommands:
         from pi_docker_agent.cli import config_list
         
         db_path = tmp_path / "test.db"
+        cli_module._reset_config_db()
         cli_module._DEBUG_DB_PATH = db_path
         
         db = None
@@ -92,7 +95,7 @@ class TestConfigCommands:
         finally:
             if db:
                 db.close()
-            cli_module._DEBUG_DB_PATH = None
+            cli_module._reset_config_db()
 
     def test_config_set_and_get(self, tmp_path: Path) -> None:
         """Test setting and getting config values."""
@@ -100,6 +103,7 @@ class TestConfigCommands:
         from pi_docker_agent.cli import config_set, config_get
         
         db_path = tmp_path / "test.db"
+        cli_module._reset_config_db()
         cli_module._DEBUG_DB_PATH = db_path
         
         db = None
@@ -114,7 +118,7 @@ class TestConfigCommands:
         finally:
             if db:
                 db.close()
-            cli_module._DEBUG_DB_PATH = None
+            cli_module._reset_config_db()
 
     def test_config_list_keys(self, tmp_path: Path) -> None:
         """Test config list-keys command."""
@@ -122,6 +126,7 @@ class TestConfigCommands:
         from pi_docker_agent.cli import config_list_keys
         
         db_path = tmp_path / "test.db"
+        cli_module._reset_config_db()
         cli_module._DEBUG_DB_PATH = db_path
         
         try:
@@ -132,7 +137,7 @@ class TestConfigCommands:
             if hasattr(cli_module, '_DEBUG_DB_PATH') and cli_module._DEBUG_DB_PATH:
                 db = cli_module._get_config_db()
                 db.close()
-            cli_module._DEBUG_DB_PATH = None
+            cli_module._reset_config_db()
 
 
 class TestPathConfigCommands:
@@ -144,6 +149,7 @@ class TestPathConfigCommands:
         from pi_docker_agent.cli import config_add_path
         
         db_path = tmp_path / "test.db"
+        cli_module._reset_config_db()
         cli_module._DEBUG_DB_PATH = db_path
         
         test_dir = tmp_path / "test_dir"
@@ -161,7 +167,7 @@ class TestPathConfigCommands:
         finally:
             if db:
                 db.close()
-            cli_module._DEBUG_DB_PATH = None
+            cli_module._reset_config_db()
 
     def test_config_remove_path(self, tmp_path: Path) -> None:
         """Test removing a path mapping."""
@@ -169,6 +175,7 @@ class TestPathConfigCommands:
         from pi_docker_agent.cli import config_add_path, config_remove_path
         
         db_path = tmp_path / "test.db"
+        cli_module._reset_config_db()
         cli_module._DEBUG_DB_PATH = db_path
         
         test_dir = tmp_path / "test_dir"
@@ -192,7 +199,7 @@ class TestPathConfigCommands:
         finally:
             if db:
                 db.close()
-            cli_module._DEBUG_DB_PATH = None
+            cli_module._reset_config_db()
 
 
 class TestImageSchemaCommands:
@@ -204,6 +211,7 @@ class TestImageSchemaCommands:
         from pi_docker_agent.cli import config_list_image_schemas
         
         db_path = tmp_path / "test.db"
+        cli_module._reset_config_db()
         cli_module._DEBUG_DB_PATH = db_path
         
         db = None
@@ -214,7 +222,7 @@ class TestImageSchemaCommands:
         finally:
             if db:
                 db.close()
-            cli_module._DEBUG_DB_PATH = None
+            cli_module._reset_config_db()
 
     @patch("subprocess.run")
     def test_config_import_image_schema(
@@ -226,6 +234,7 @@ class TestImageSchemaCommands:
         from pi_docker_agent.cli import config_import_image_schema
         
         db_path = tmp_path / "test.db"
+        cli_module._reset_config_db()
         cli_module._DEBUG_DB_PATH = db_path
         
         # Mock docker inspect responses
@@ -246,4 +255,4 @@ class TestImageSchemaCommands:
         finally:
             if db:
                 db.close()
-            cli_module._DEBUG_DB_PATH = None
+            cli_module._reset_config_db()

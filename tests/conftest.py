@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import tempfile
 from pathlib import Path
 
@@ -37,3 +38,14 @@ def mock_project_path(tmp_path: Path) -> Path:
     (project_dir / ".git").mkdir()
     (project_dir / ".jj").mkdir()
     return project_dir
+
+
+@pytest.fixture(scope="session", autouse=True)
+def cleanup_databases():
+    """Cleanup any remaining database connections after all tests."""
+    yield
+    # Force garbage collection to trigger __del__ methods
+    gc.collect()
+    # Import here to avoid circular imports
+    import pi_docker_agent.cli as cli_module
+    cli_module._cleanup_config_db()
