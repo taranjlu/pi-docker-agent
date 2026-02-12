@@ -1131,6 +1131,7 @@ def config_list_keys() -> None:
     table = Table()
     table.add_column("Key", overflow="fold")
     table.add_column("Value", overflow="fold")
+    table.add_column("Scope", justify="center")
     table.add_column("Default", overflow="fold")
     table.add_column("Description", overflow="fold")
     
@@ -1145,14 +1146,14 @@ def config_list_keys() -> None:
         if project_path:
             value = db.get_setting(key_name, scope="project", project_path=project_path)
             if value:
-                scope_str = " (project)"
+                scope_str = "project"
         if value is None:
             value = db.get_setting(key_name, scope="global")
             if value:
-                scope_str = " (global)"
+                scope_str = "global"
         
         if value:
-            value_display = f"[green]{value}[/]{scope_str}"
+            value_display = f"[green]{value}[/]"
         else:
             value_display = "[dim]unset[/]"
         
@@ -1161,6 +1162,7 @@ def config_list_keys() -> None:
         table.add_row(
             key_name,
             value_display,
+            scope_str,
             default_display,
             f"[dim]{key_def.description}[/]",
         )

@@ -55,7 +55,6 @@ CURRENT_CONFIG_SCHEMA = ConfigSchema(
         "docker_image": ConfigKey(
             name="docker_image",
             description="The Docker image to use for pi-coding-agent containers",
-            default_value="ghcr.io/mariozechner/pi-coding-agent:latest",
             example="ghcr.io/mariozechner/pi-coding-agent:latest",
             since_version="0.1.0",
         ),
