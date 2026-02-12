@@ -1288,12 +1288,12 @@ def config_get(
 @config_app.command(name="list", group=_config_commands_group)
 def config_list(
     *,
-    scope: Scope | None = None,
+    filter_scope: Scope | None = None,
 ) -> None:
     """List all configuration (settings and path mappings).
 
     Args:
-        scope: Filter by scope (global or project)
+        filter_scope: Filter by scope (global or project)
     """
     db = ConfigDB()
 
@@ -1304,15 +1304,13 @@ def config_list(
     except SystemExit:
         pass  # Not in a repo, that's ok
     
-    scope_filter = scope
-    
     # Show Settings section
     console.print("[bold]Settings[/]")
     
     settings_data = []
     
     # Check docker_image setting
-    for check_scope in (["project", "global"] if scope_filter is None else [scope_filter]):
+    for check_scope in (["project", "global"] if filter_scope is None else [filter_scope]):
         if check_scope == "project" and project_path:
             value = db.get_setting("docker_image", scope="project", project_path=project_path)
             if value:
@@ -1348,14 +1346,17 @@ def config_list(
     console.print("[bold]Path Mappings[/]")
     
     # Get filtered mappings for display
-    if scope == "project":
+    if filter_scope == "project":
         mappings = db.list_paths(scope="project", project_path=project_path)
-    elif scope == "global":
+    elif filter_scope == "global":
         mappings = db.list_paths(scope="global")
     else:
         # No scope filter - show all applicable (global + current project)
-        mappings = db.get_paths_for_project(project_path) if project_path else db.list_paths(scope="global")
-
+        if project_path:
+            mappings = db.get_paths_for_project(project_path)
+        else:
+            mappings = db.list_paths(scope="global")
+    
     if not mappings:
         console.print("  [dim]No path mappings configured[/]")
         console.print("  [dim]Add one with: pda config add-path <local_path>[/]")

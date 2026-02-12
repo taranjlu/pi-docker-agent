@@ -182,6 +182,7 @@ class PathMapping:
     container_path: Path | None  # Resolved path
     mode: Mode
     scope: Scope
+    project_path: Path | None  # Project path for project-scoped mappings
     created_at: datetime
 
 
@@ -697,7 +698,7 @@ CREATE TABLE schema_history (
         Returns:
             List of path mappings
         """
-        query = "SELECT id, local_path, container_path_raw, container_path, mode, scope, created_at FROM path_mappings"
+        query = "SELECT id, local_path, container_path_raw, container_path, mode, scope, project_path, created_at FROM path_mappings"
         params: list[str | None] = []
 
         conditions = []
@@ -725,6 +726,7 @@ CREATE TABLE schema_history (
                 container_path=Path(row["container_path"]) if row["container_path"] else None,
                 mode=row["mode"],  # type: ignore
                 scope=row["scope"],  # type: ignore
+                project_path=Path(row["project_path"]) if row["project_path"] else None,
                 created_at=datetime.fromisoformat(row["created_at"]),
             )
             for row in rows
@@ -814,7 +816,7 @@ CREATE TABLE schema_history (
         with sqlite3.connect(self.db_path) as conn:
             conn.row_factory = sqlite3.Row
             row = conn.execute(
-                """SELECT id, local_path, container_path_raw, container_path, mode, scope, created_at
+                """SELECT id, local_path, container_path_raw, container_path, mode, scope, project_path, created_at
                    FROM path_mappings WHERE id = ?""",
                 (mapping_id,),
             ).fetchone()
@@ -829,6 +831,7 @@ CREATE TABLE schema_history (
             container_path=Path(row["container_path"]) if row["container_path"] else None,
             mode=row["mode"],  # type: ignore
             scope=row["scope"],  # type: ignore
+            project_path=Path(row["project_path"]) if row["project_path"] else None,
             created_at=datetime.fromisoformat(row["created_at"]),
         )
 
