@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 import cyclopts
-from cyclopts import Parameter
+from cyclopts import Group, Parameter
 from docker import DockerClient
 from docker.errors import NotFound
 from rich.console import Console
@@ -622,13 +622,18 @@ def cleanup() -> None:
 # Config subcommands
 # =============================================================================
 
+# Command groups for config subcommand
+_config_commands_group = cyclopts.Group("Configuration", sort_key=1)
+_container_commands_group = cyclopts.Group("Container Configuration", sort_key=2)
+_development_group = cyclopts.Group("Development", sort_key=3)
+
 config_app = cyclopts.App(
     name="config",
     help="Manage pda configuration",
 )
 
 
-@config_app.command(name="add-path")
+@config_app.command(name="add-path", group=_container_commands_group)
 def config_add_path(
     LOCAL_PATH: Path,
     CONTAINER_PATH: str | None = None,
@@ -732,7 +737,7 @@ def config_add_path(
                     console.print(f"[green]✓ Added {LOCAL_PATH.name} to .gitignore[/]")
 
 
-@config_app.command(name="remove-path")
+@config_app.command(name="remove-path", group=_container_commands_group)
 def config_remove_path(identifier: Path) -> None:
     """Remove a path mapping by ID or local path.
 
@@ -830,7 +835,7 @@ def _get_override_indicator(mapping, global_mappings: list, project_mappings: li
         return "overridden"
 
 
-@config_app.command(name="list-image-env")
+@config_app.command(name="list-image-env", group=_container_commands_group)
 def config_list_image_env() -> None:
     """Show environment variables from the configured Docker image."""
     db = ConfigDB()
@@ -891,7 +896,7 @@ def config_list_image_env() -> None:
         sys.exit(1)
 
 
-@config_app.command(name="import-image-schema")
+@config_app.command(name="import-image-schema", group=_development_group)
 def config_import_image_schema(
     image: str | None = None,
     /,
@@ -973,7 +978,7 @@ def config_import_image_schema(
         sys.exit(1)
 
 
-@config_app.command(name="list-image-schemas")
+@config_app.command(name="list-image-schemas", group=_development_group)
 def config_list_image_schemas() -> None:
     """List stored image environment schemas."""
     db = ConfigDB()
@@ -989,7 +994,7 @@ def config_list_image_schemas() -> None:
         console.print(f"  {image_name} (schema v{version})")
 
 
-@config_app.command(name="set")
+@config_app.command(name="set", group=_config_commands_group)
 def config_set(
     key: str,
     value: str,
@@ -1042,7 +1047,7 @@ def config_set(
         console.print(f"[green]✓ Set for project:[/] {key} = {value}")
 
 
-@config_app.command(name="list-keys")
+@config_app.command(name="list-keys", group=_config_commands_group)
 def config_list_keys() -> None:
     """List all valid configuration keys."""
     from pi_docker_agent.config import CURRENT_CONFIG_SCHEMA
@@ -1067,7 +1072,7 @@ def config_list_keys() -> None:
             console.print()
 
 
-@config_app.command(name="get")
+@config_app.command(name="get", group=_config_commands_group)
 def config_get(
     key: str,
     /,
@@ -1105,13 +1110,12 @@ def config_get(
         console.print(f"[dim]{key}: not set[/]")
 
 
-@config_app.command(name="list")
+@config_app.command(name="list", group=_config_commands_group)
 def config_list(
     *,
     scope: Scope | None = None,
-    show_overrides: bool = True,
 ) -> None:
-    """List all path mappings.
+    """List all configuration (settings and path mappings).
 
     Args:
         scope: Filter by scope (global or project)
@@ -1124,7 +1128,41 @@ def config_list(
         _, project_path = _get_repo_info()
     except SystemExit:
         pass  # Not in a repo, that's ok
-
+    
+    scope_filter = scope
+    
+    # Show Settings section
+    console.print("[bold]Settings[/]")
+    settings_shown = False
+    
+    # Check docker_image setting
+    for check_scope in (["project", "global"] if scope_filter is None else [scope_filter]):
+        if check_scope == "project" and project_path:
+            value = db.get_setting("docker_image", scope="project", project_path=project_path)
+            if value:
+                global_val = db.get_setting("docker_image", scope="global")
+                if scope_filter is None and global_val and global_val != value:
+                    console.print(f"  docker_image = {value} [dim](project, overrides global: {global_val})[/]")
+                else:
+                    console.print(f"  docker_image = {value} [dim](project)[/]")
+                settings_shown = True
+        elif check_scope == "global":
+            value = db.get_setting("docker_image", scope="global")
+            if value:
+                console.print(f"  docker_image = {value} [dim](global)[/]")
+                settings_shown = True
+    
+    # Show other settings
+    # (can be extended as more settings are added)
+    
+    if not settings_shown:
+        console.print("  [dim]No settings configured[/]")
+    
+    console.print()
+    
+    # Show Path Mappings section
+    console.print("[bold]Path Mappings[/]")
+    
     # Get filtered mappings for display
     if scope == "project":
         mappings = db.list_paths(scope="project", project_path=project_path)
@@ -1135,17 +1173,15 @@ def config_list(
         mappings = db.get_paths_for_project(project_path) if project_path else db.list_paths(scope="global")
 
     if not mappings:
-        console.print("[dim]No path mappings configured[/]")
-        console.print("[dim]Add one with: pda config add-path <local_path>[/]")
+        console.print("  [dim]No path mappings configured[/]")
+        console.print("  [dim]Add one with: pda config add-path <local_path>[/]")
         return
 
     # Get all mappings for override detection
     global_mappings = db.list_paths(scope="global")
     project_mappings = db.list_paths(scope="project", project_path=project_path) if project_path else []
     
-
-
-    table = Table(title="Path Mappings")
+    table = Table()
     table.add_column("ID", justify="right")
     table.add_column("Local Path", overflow="fold")
     table.add_column("Container Path", overflow="fold")
