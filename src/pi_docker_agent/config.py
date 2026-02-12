@@ -204,11 +204,33 @@ class ConfigDB:
             db_path = data_dir / "config.db"
 
         self.db_path = db_path
+        self._conn: sqlite3.Connection | None = None
         self._migrate()
+
+    def __enter__(self) -> ConfigDB:
+        """Enter context manager."""
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb) -> None:
+        """Exit context manager and close connection."""
+        self.close()
+
+    def close(self) -> None:
+        """Close any open database connections."""
+        if self._conn is not None:
+            self._conn.close()
+            self._conn = None
+
+    def _connect(self) -> sqlite3.Connection:
+        """Get or create a database connection."""
+        if self._conn is None:
+            self._conn = sqlite3.connect(self.db_path)
+            self._conn.row_factory = sqlite3.Row
+        return self._conn
 
     def _get_version(self) -> int:
         """Get current schema version."""
-        with sqlite3.connect(self.db_path) as conn:
+        with self._connect() as conn:
             try:
                 result = conn.execute("SELECT version FROM schema_version").fetchone()
                 return result[0] if result else 0
@@ -217,7 +239,7 @@ class ConfigDB:
 
     def _set_version(self, version: int) -> None:
         """Set schema version."""
-        with sqlite3.connect(self.db_path) as conn:
+        with self._connect() as conn:
             conn.execute("DELETE FROM schema_version")
             conn.execute("INSERT INTO schema_version (version) VALUES (?)", (version,))
             conn.commit()
@@ -253,7 +275,7 @@ class ConfigDB:
 
     def _migrate_v0_to_v1(self) -> None:
         """Migrate from v0 (no schema) to v1."""
-        with sqlite3.connect(self.db_path) as conn:
+        with self._connect() as conn:
             # Create schema version table
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS schema_version (
@@ -462,7 +484,7 @@ CREATE TABLE schema_history (
 
     def _migrate_v1_to_v2(self) -> None:
         """Migrate from v1 to v2: Add settings table."""
-        with sqlite3.connect(self.db_path) as conn:
+        with self._connect() as conn:
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS settings (
                     key TEXT NOT NULL,
@@ -479,7 +501,7 @@ CREATE TABLE schema_history (
         """Migrate from v2 to v3: Add image_schemas table (legacy - image_name as PK)."""
         # This migration originally created the table with image_name as PK.
         # v3->v4 migrates to the new structure.
-        with sqlite3.connect(self.db_path) as conn:
+        with self._connect() as conn:
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS image_schemas (
                     image_name TEXT PRIMARY KEY,
@@ -492,7 +514,7 @@ CREATE TABLE schema_history (
 
     def _migrate_v3_to_v4(self) -> None:
         """Migrate from v3 to v4: Update image_schemas to use image_id as key."""
-        with sqlite3.connect(self.db_path) as conn:
+        with self._connect() as conn:
             # Check if table exists with old structure
             cursor = conn.execute("""
                 SELECT name FROM sqlite_master
@@ -527,7 +549,7 @@ CREATE TABLE schema_history (
 
     def _migrate_v4_to_v5(self) -> None:
         """Migrate from v4 to v5: Add compose_files table."""
-        with sqlite3.connect(self.db_path) as conn:
+        with self._connect() as conn:
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS compose_files (
                     project_path TEXT PRIMARY KEY,
@@ -540,7 +562,7 @@ CREATE TABLE schema_history (
 
     def _init_db(self) -> None:
         """Initialize the database schema."""
-        with sqlite3.connect(self.db_path) as conn:
+        with self._connect() as conn:
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS path_mappings (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -643,7 +665,7 @@ CREATE TABLE schema_history (
         if container_path_raw is None:
             container_path_raw = str(container_path)
 
-        with sqlite3.connect(self.db_path) as conn:
+        with self._connect() as conn:
             cursor = conn.execute(
                 """
                 INSERT INTO path_mappings (local_path, container_path_raw, container_path, mode, scope, project_path)
@@ -676,7 +698,7 @@ CREATE TABLE schema_history (
         Returns:
             True if a row was deleted, False otherwise
         """
-        with sqlite3.connect(self.db_path) as conn:
+        with self._connect() as conn:
             cursor = conn.execute(
                 "DELETE FROM path_mappings WHERE id = ?",
                 (mapping_id,),
@@ -714,7 +736,7 @@ CREATE TABLE schema_history (
 
         query += " ORDER BY created_at"
 
-        with sqlite3.connect(self.db_path) as conn:
+        with self._connect() as conn:
             conn.row_factory = sqlite3.Row
             rows = conn.execute(query, params).fetchall()
 
@@ -754,7 +776,7 @@ CREATE TABLE schema_history (
             project_path: The project root path
             override_yaml: The YAML content to store
         """
-        with sqlite3.connect(self.db_path) as conn:
+        with self._connect() as conn:
             conn.execute(
                 """
                 INSERT INTO compose_overrides (project_path, override_yaml, updated_at)
@@ -776,7 +798,7 @@ CREATE TABLE schema_history (
         Returns:
             The YAML content or None if not found
         """
-        with sqlite3.connect(self.db_path) as conn:
+        with self._connect() as conn:
             row = conn.execute(
                 "SELECT override_yaml FROM compose_overrides WHERE project_path = ?",
                 (str(project_path),),
@@ -789,7 +811,7 @@ CREATE TABLE schema_history (
         Returns:
             List of dicts with version, description, schema_sql, and created_at
         """
-        with sqlite3.connect(self.db_path) as conn:
+        with self._connect() as conn:
             conn.row_factory = sqlite3.Row
             rows = conn.execute(
                 "SELECT version, description, schema_sql, created_at FROM schema_history ORDER BY version"
@@ -813,7 +835,7 @@ CREATE TABLE schema_history (
         Returns:
             The path mapping or None if not found
         """
-        with sqlite3.connect(self.db_path) as conn:
+        with self._connect() as conn:
             conn.row_factory = sqlite3.Row
             row = conn.execute(
                 """SELECT id, local_path, container_path_raw, container_path, mode, scope, project_path, created_at
@@ -851,7 +873,7 @@ CREATE TABLE schema_history (
         Returns:
             The setting value or None if not found
         """
-        with sqlite3.connect(self.db_path) as conn:
+        with self._connect() as conn:
             row = conn.execute(
                 """SELECT value FROM settings
                    WHERE key = ? AND scope = ? AND project_path IS ?""",
@@ -874,7 +896,7 @@ CREATE TABLE schema_history (
             scope: 'global' or 'project'
             project_path: For project scope, the project root path
         """
-        with sqlite3.connect(self.db_path) as conn:
+        with self._connect() as conn:
             conn.execute(
                 """INSERT INTO settings (key, scope, project_path, value, updated_at)
                    VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
@@ -917,7 +939,7 @@ CREATE TABLE schema_history (
             image_name: The Docker image name/tag
             schema: The ImageEnvSchema to store
         """
-        with sqlite3.connect(self.db_path) as conn:
+        with self._connect() as conn:
             conn.execute(
                 """INSERT INTO image_schemas (image_id, image_name, schema_json, updated_at)
                    VALUES (?, ?, ?, CURRENT_TIMESTAMP)
@@ -938,7 +960,7 @@ CREATE TABLE schema_history (
         Returns:
             The ImageEnvSchema or None if not found
         """
-        with sqlite3.connect(self.db_path) as conn:
+        with self._connect() as conn:
             row = conn.execute(
                 "SELECT schema_json FROM image_schemas WHERE image_id = ?",
                 (image_id,),
@@ -958,7 +980,7 @@ CREATE TABLE schema_history (
         Returns:
             The ImageEnvSchema or None if not found
         """
-        with sqlite3.connect(self.db_path) as conn:
+        with self._connect() as conn:
             row = conn.execute(
                 "SELECT schema_json FROM image_schemas WHERE image_name = ? ORDER BY updated_at DESC LIMIT 1",
                 (image_name,),
@@ -973,7 +995,7 @@ CREATE TABLE schema_history (
         Returns:
             List of (image_id, image_name, version) tuples
         """
-        with sqlite3.connect(self.db_path) as conn:
+        with self._connect() as conn:
             rows = conn.execute(
                 """SELECT image_id, image_name, json_extract(schema_json, '$.version') as version
                    FROM image_schemas ORDER BY image_name"""
@@ -987,7 +1009,7 @@ CREATE TABLE schema_history (
             project_path: The project root path
             compose_yaml: The complete docker-compose YAML content
         """
-        with sqlite3.connect(self.db_path) as conn:
+        with self._connect() as conn:
             conn.execute(
                 """INSERT INTO compose_files (project_path, compose_yaml, updated_at)
                    VALUES (?, ?, CURRENT_TIMESTAMP)
@@ -1007,7 +1029,7 @@ CREATE TABLE schema_history (
         Returns:
             The compose YAML content or None if not found
         """
-        with sqlite3.connect(self.db_path) as conn:
+        with self._connect() as conn:
             row = conn.execute(
                 "SELECT compose_yaml FROM compose_files WHERE project_path = ?",
                 (str(project_path),),
@@ -1020,7 +1042,7 @@ CREATE TABLE schema_history (
         Returns:
             The stored ConfigSchema or None if not found
         """
-        with sqlite3.connect(self.db_path) as conn:
+        with self._connect() as conn:
             row = conn.execute(
                 "SELECT value FROM settings WHERE key = '_config_schema' AND scope = 'global'"
             ).fetchone()
@@ -1034,7 +1056,7 @@ CREATE TABLE schema_history (
         Args:
             schema: The ConfigSchema to store
         """
-        with sqlite3.connect(self.db_path) as conn:
+        with self._connect() as conn:
             conn.execute(
                 """INSERT INTO settings (key, scope, project_path, value, updated_at)
                    VALUES ('_config_schema', 'global', NULL, ?, CURRENT_TIMESTAMP)

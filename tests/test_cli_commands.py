@@ -81,6 +81,7 @@ class TestConfigCommands:
         db_path = tmp_path / "test.db"
         cli_module._DEBUG_DB_PATH = db_path
         
+        db = None
         try:
             # Set up some test data
             db = cli_module._get_config_db()
@@ -89,6 +90,8 @@ class TestConfigCommands:
             # Should run without error
             config_list()
         finally:
+            if db:
+                db.close()
             cli_module._DEBUG_DB_PATH = None
 
     def test_config_set_and_get(self, tmp_path: Path) -> None:
@@ -99,6 +102,7 @@ class TestConfigCommands:
         db_path = tmp_path / "test.db"
         cli_module._DEBUG_DB_PATH = db_path
         
+        db = None
         try:
             # Set a value
             config_set("docker_image", "my-image:latest", global_=True)
@@ -108,6 +112,8 @@ class TestConfigCommands:
             value = db.get_setting("docker_image", scope="global")
             assert value == "my-image:latest"
         finally:
+            if db:
+                db.close()
             cli_module._DEBUG_DB_PATH = None
 
     def test_config_list_keys(self, tmp_path: Path) -> None:
@@ -122,6 +128,10 @@ class TestConfigCommands:
             # Should list all valid keys
             config_list_keys()
         finally:
+            # Close any opened db connection
+            if hasattr(cli_module, '_DEBUG_DB_PATH') and cli_module._DEBUG_DB_PATH:
+                db = cli_module._get_config_db()
+                db.close()
             cli_module._DEBUG_DB_PATH = None
 
 
@@ -139,6 +149,7 @@ class TestPathConfigCommands:
         test_dir = tmp_path / "test_dir"
         test_dir.mkdir()
         
+        db = None
         try:
             config_add_path(test_dir, "/workspace/test", mode="rw", global_=True)
             
@@ -148,6 +159,8 @@ class TestPathConfigCommands:
             assert len(mappings) == 1
             assert str(mappings[0].local_path) == str(test_dir)
         finally:
+            if db:
+                db.close()
             cli_module._DEBUG_DB_PATH = None
 
     def test_config_remove_path(self, tmp_path: Path) -> None:
@@ -161,6 +174,7 @@ class TestPathConfigCommands:
         test_dir = tmp_path / "test_dir"
         test_dir.mkdir()
         
+        db = None
         try:
             # Add then remove
             config_add_path(test_dir, "/workspace/test", mode="rw", global_=True)
@@ -176,6 +190,8 @@ class TestPathConfigCommands:
             mappings = db.list_paths(scope="global")
             assert len(mappings) == 0
         finally:
+            if db:
+                db.close()
             cli_module._DEBUG_DB_PATH = None
 
 
@@ -190,10 +206,14 @@ class TestImageSchemaCommands:
         db_path = tmp_path / "test.db"
         cli_module._DEBUG_DB_PATH = db_path
         
+        db = None
         try:
             # Should handle empty list gracefully
             config_list_image_schemas()
+            db = cli_module._get_config_db()
         finally:
+            if db:
+                db.close()
             cli_module._DEBUG_DB_PATH = None
 
     @patch("subprocess.run")
@@ -214,6 +234,7 @@ class TestImageSchemaCommands:
             MagicMock(stdout='["HOME=/home/pi", "XDG_CONFIG_HOME=/home/pi/.config"]', returncode=0),
         ]
         
+        db = None
         try:
             config_import_image_schema("test-image:latest")
             
@@ -223,4 +244,6 @@ class TestImageSchemaCommands:
             assert schema is not None
             assert schema.image_name == "test-image:latest"
         finally:
+            if db:
+                db.close()
             cli_module._DEBUG_DB_PATH = None

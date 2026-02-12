@@ -49,6 +49,7 @@ addopts = [
     "--strict-markers",
     "--cov=pi_docker_agent",
     "--cov-report=term-missing",
+    "--cov-fail-under=40",
     "-ra",
     "-v",
 ]
@@ -58,6 +59,7 @@ markers = [
 ]
 filterwarnings = [
     "ignore::DeprecationWarning",
+    "ignore::ResourceWarning",
 ]
 
 # =============================================================================

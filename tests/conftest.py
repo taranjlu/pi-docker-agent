@@ -24,7 +24,9 @@ def temp_db_path() -> Path:
 @pytest.fixture
 def config_db(temp_db_path: Path) -> ConfigDB:
     """Create a ConfigDB instance with a temporary database."""
-    return ConfigDB(db_path=temp_db_path)
+    db = ConfigDB(db_path=temp_db_path)
+    yield db
+    db.close()
 
 
 @pytest.fixture

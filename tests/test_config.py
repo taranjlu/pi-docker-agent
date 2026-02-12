@@ -363,20 +363,22 @@ class TestDatabaseMigrations:
         import sqlite3
         
         db = ConfigDB(db_path=temp_db_path)
-        
-        # Should have all expected tables
-        with sqlite3.connect(temp_db_path) as conn:
-            cursor = conn.execute(
-                "SELECT name FROM sqlite_master WHERE type='table'"
-            )
-            tables = {row[0] for row in cursor.fetchall()}
-            
-            expected_tables = {
-                "schema_version",
-                "path_mappings",
-                "compose_overrides",
-                "settings",
-                "image_schemas",
-                "compose_files",
-            }
-            assert expected_tables.issubset(tables)
+        try:
+            # Should have all expected tables
+            with sqlite3.connect(temp_db_path) as conn:
+                cursor = conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                )
+                tables = {row[0] for row in cursor.fetchall()}
+                
+                expected_tables = {
+                    "schema_version",
+                    "path_mappings",
+                    "compose_overrides",
+                    "settings",
+                    "image_schemas",
+                    "compose_files",
+                }
+                assert expected_tables.issubset(tables)
+        finally:
+            db.close()
