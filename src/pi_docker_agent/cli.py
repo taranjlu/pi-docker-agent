@@ -376,6 +376,63 @@ def _check_docker_image(client: DockerClient) -> bool:
         return False
 
 
+def _generate_compose_file(
+    db: ConfigDB,
+    image: str,
+    repo_root: Path,
+    workspace_name: str,
+    container_name: str,
+    path_mappings: list,
+) -> str:
+    """Generate a complete docker-compose file for the agent.
+
+    Args:
+        db: ConfigDB instance
+        image: Docker image to use
+        repo_root: Repository root path
+        workspace_name: Workspace name
+        container_name: Container name
+        path_mappings: List of PathMapping objects
+
+    Returns:
+        Complete docker-compose YAML content
+    """
+    # Get configuration values
+    workdir = db.get_setting("container_workdir", scope="project", project_path=repo_root) or db.get_setting("container_workdir", scope="global") or "/workspace"
+    timezone = db.get_setting("container_timezone", scope="project", project_path=repo_root) or db.get_setting("container_timezone", scope="global") or "UTC"
+    shell = db.get_setting("container_shell", scope="project", project_path=repo_root) or db.get_setting("container_shell", scope="global") or "/bin/bash"
+
+    # Build volumes list
+    volumes = []
+    for m in path_mappings:
+        if not m.local_path.exists():
+            continue
+        container_path = str(m.container_path) if m.container_path else f"/workspace/{m.local_path.name}"
+        ro_suffix = ":ro" if m.mode == "ro" else ""
+        volumes.append(f"      - {m.local_path}:{container_path}{ro_suffix}")
+
+    volumes_yaml = "\n".join(volumes) if volumes else "      # No additional volumes"
+
+    return f"""services:
+  agent:
+    image: {image}
+    container_name: {container_name}
+    hostname: {workspace_name}
+    working_dir: {workdir}
+    environment:
+      - TZ={timezone}
+      - SHELL={shell}
+      - PDA_REPO_PATH={repo_root}
+      - PDA_WORKSPACE_PATH=/workspace
+    volumes:
+{volumes_yaml}
+      - {repo_root}/workspaces/agent:/workspace
+    stdin_open: true
+    tty: true
+    command: ["{shell}"]
+"""
+
+
 def _generate_compose_overrides(
     path_mappings: list,
     repo_root: Path,
@@ -396,7 +453,7 @@ def _generate_compose_overrides(
     for m in path_mappings:
         if not m.local_path.exists():
             continue
-        container_path = m.container_path or f"/workspace/{m.local_path.name}"
+        container_path = str(m.container_path) if m.container_path else f"/workspace/{m.local_path.name}"
         ro_suffix = ":ro" if m.mode == "ro" else ""
         volumes.append(f"      - {m.local_path}:{container_path}{ro_suffix}")
 
@@ -408,6 +465,24 @@ def _generate_compose_overrides(
     volumes:
 {"\n".join(volumes)}
 """
+
+
+def _get_docker_image(db: ConfigDB, project_path: Path) -> str:
+    """Get the configured Docker image, failing if not set."""
+    image = db.get_docker_image(project_path, default="")
+    if not image:
+        console.print("[red]Error:[/] docker_image not configured")
+        console.print()
+        console.print("[yellow]Please set the Docker image to use:[/]")
+        console.print()
+        console.print("  # Set globally (for all projects)")
+        console.print("  pda config set docker_image ghcr.io/mariozechner/pi-coding-agent:latest --global")
+        console.print()
+        console.print("  # Or set for current project only")
+        console.print("  pda config set docker_image ghcr.io/mariozechner/pi-coding-agent:latest")
+        console.print()
+        sys.exit(1)
+    return image
 
 
 @app.command
@@ -433,18 +508,26 @@ def connect() -> None:
     # Get Docker client
     client = _get_docker_client()
 
-    # Check if Docker image exists
-    if not _check_docker_image(client):
+    # Get configured path mappings and docker image
+    db = ConfigDB()
+    
+    # Check docker_image is configured
+    image = _get_docker_image(db, repo_root)
+    console.print(f"[dim]Docker image:[/] {image}")
+    
+    # Check if Docker image exists locally
+    try:
+        client.images.get(image)
+    except NotFound:
         console.print()
-        console.print("[red]Error:[/] Docker image 'pi-agent-base' not found")
+        console.print(f"[red]Error:[/] Docker image '{image}' not found locally")
         console.print()
-        console.print("[yellow]Please build the image first:[/]")
-        console.print()
-        docker_dir = Path(__file__).parent.parent.parent / "docker"
-        console.print(f"  cd {docker_dir}")
-        console.print("  docker build -t pi-agent-base .")
+        console.print("[yellow]Please pull the image first:[/]")
+        console.print(f"  docker pull {image}")
         console.print()
         sys.exit(1)
+
+    path_mappings = db.get_paths_for_project(repo_root)
 
     # Check for container
     container_name = _get_container_name(workspace_name)
@@ -491,6 +574,20 @@ def connect() -> None:
         console.print("  pda config add-path ~/.config/pi/agent/APPEND_SYSTEM.md /home/pi/.config/pi/agent/APPEND_SYSTEM.md --mode ro")
         console.print()
 
+    # Create workspace directory
+    workspace_dir = repo_root / "workspaces" / "agent"
+    workspace_dir.mkdir(parents=True, exist_ok=True)
+
+    # Generate and store compose file
+    compose_yaml = _generate_compose_file(
+        db, image, repo_root, workspace_name, container_name, path_mappings
+    )
+    db.store_compose_file(repo_root, compose_yaml)
+    
+    # Write compose file to disk
+    compose_file = workspace_dir / "docker-compose.yml"
+    compose_file.write_text(compose_yaml)
+
     if _container_exists(client, container_name):
         if _is_container_running(client, container_name):
             console.print("[green]Container is running, connecting...[/]")
@@ -498,41 +595,16 @@ def connect() -> None:
             console.print("[yellow]Container exists but is stopped, starting...[/]")
             container = client.containers.get(container_name)
             container.start()
-            # Regenerate override file for next time
-            if path_mappings:
-                workspace_dir = repo_root / "workspaces" / "agent"
-                workspace_dir.mkdir(parents=True, exist_ok=True)
-                override_content = _generate_compose_overrides(path_mappings, repo_root)
-                if override_content:
-                    db.store_compose_override(repo_root, override_content)
-                    override_file = workspace_dir / "docker-compose.override.yml"
-                    override_file.write_text(override_content)
     else:
         console.print("[yellow]Creating new container...[/]")
 
-        # Create workspace directory
-        workspace_dir = repo_root / "workspaces" / "agent"
-        workspace_dir.mkdir(parents=True, exist_ok=True)
-
         # Run docker compose
-        compose_file = Path(__file__).parent.parent.parent / "docker" / "docker-compose.yml"
-        if not compose_file.exists():
-            console.print(f"[red]Error:[/] Compose file not found: {compose_file}")
-            sys.exit(1)
-
-        # Generate override for path mappings if needed
-        compose_args = ["docker", "compose", "-f", str(compose_file)]
-
-        if path_mappings:
-            override_content = _generate_compose_overrides(path_mappings, repo_root)
-            if override_content:
-                # Store in DB and write to temp file
-                db.store_compose_override(repo_root, override_content)
-                override_file = workspace_dir / "docker-compose.override.yml"
-                override_file.write_text(override_content)
-                compose_args.extend(["-f", str(override_file)])
-
-        compose_args.extend(["-p", container_name, "up", "-d", "--no-build"])
+        compose_args = [
+            "docker", "compose",
+            "-f", str(compose_file),
+            "-p", container_name,
+            "up", "-d", "--no-build"
+        ]
 
         env = os.environ.copy()
         env["PDA_REPO_PATH"] = str(repo_root)

@@ -58,6 +58,27 @@ CURRENT_CONFIG_SCHEMA = ConfigSchema(
             example="ghcr.io/mariozechner/pi-coding-agent:latest",
             since_version="0.1.0",
         ),
+        "container_workdir": ConfigKey(
+            name="container_workdir",
+            description="Working directory inside the container",
+            default_value="/workspace",
+            example="/workspace",
+            since_version="0.1.0",
+        ),
+        "container_timezone": ConfigKey(
+            name="container_timezone",
+            description="Timezone for the container",
+            default_value="UTC",
+            example="America/New_York",
+            since_version="0.1.0",
+        ),
+        "container_shell": ConfigKey(
+            name="container_shell",
+            description="Default shell for the container",
+            default_value="/bin/bash",
+            example="/bin/zsh",
+            since_version="0.1.0",
+        ),
     }
 )
 
@@ -167,7 +188,7 @@ class PathMapping:
 class ConfigDB:
     """SQLite-backed configuration database."""
 
-    SCHEMA_VERSION = 4
+    SCHEMA_VERSION = 5
 
     def __init__(self, db_path: Path | None = None) -> None:
         """Initialize the config database.
@@ -222,6 +243,10 @@ class ConfigDB:
         # Migration 3 -> 4: Update image_schemas to use image_id as key
         if current_version < 4:
             self._migrate_v3_to_v4()
+
+        # Migration 4 -> 5: Add compose_files table
+        if current_version < 5:
+            self._migrate_v4_to_v5()
 
         self._set_version(self.SCHEMA_VERSION)
 
@@ -499,6 +524,19 @@ CREATE TABLE schema_history (
                     
             conn.commit()
 
+    def _migrate_v4_to_v5(self) -> None:
+        """Migrate from v4 to v5: Add compose_files table."""
+        with sqlite3.connect(self.db_path) as conn:
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS compose_files (
+                    project_path TEXT PRIMARY KEY,
+                    compose_yaml TEXT NOT NULL,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
+            conn.commit()
+
     def _init_db(self) -> None:
         """Initialize the database schema."""
         with sqlite3.connect(self.db_path) as conn:
@@ -539,6 +577,15 @@ CREATE TABLE schema_history (
                     image_id TEXT PRIMARY KEY,
                     image_name TEXT NOT NULL,
                     schema_json TEXT NOT NULL,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
+            # Table for generated compose files per project
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS compose_files (
+                    project_path TEXT PRIMARY KEY,
+                    compose_yaml TEXT NOT NULL,
                     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 )
@@ -929,6 +976,40 @@ CREATE TABLE schema_history (
                    FROM image_schemas ORDER BY image_name"""
             ).fetchall()
             return [(row[0], row[1], row[2]) for row in rows]
+
+    def store_compose_file(self, project_path: Path, compose_yaml: str) -> None:
+        """Store the generated compose file for a project.
+        
+        Args:
+            project_path: The project root path
+            compose_yaml: The complete docker-compose YAML content
+        """
+        with sqlite3.connect(self.db_path) as conn:
+            conn.execute(
+                """INSERT INTO compose_files (project_path, compose_yaml, updated_at)
+                   VALUES (?, ?, CURRENT_TIMESTAMP)
+                   ON CONFLICT(project_path) DO UPDATE SET
+                       compose_yaml = excluded.compose_yaml,
+                       updated_at = CURRENT_TIMESTAMP""",
+                (str(project_path), compose_yaml),
+            )
+            conn.commit()
+
+    def get_compose_file(self, project_path: Path) -> str | None:
+        """Get the stored compose file for a project.
+        
+        Args:
+            project_path: The project root path
+            
+        Returns:
+            The compose YAML content or None if not found
+        """
+        with sqlite3.connect(self.db_path) as conn:
+            row = conn.execute(
+                "SELECT compose_yaml FROM compose_files WHERE project_path = ?",
+                (str(project_path),),
+            ).fetchone()
+            return row[0] if row else None
 
     def get_stored_config_schema(self) -> ConfigSchema | None:
         """Get the stored config schema for this database.
