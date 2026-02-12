@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import os
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -815,7 +817,10 @@ def config_add_path(
 
 
 @config_app.command(name="remove-path", group=_container_commands_group)
-def config_remove_path(identifier: Path) -> None:
+def config_remove_path(
+    identifier: Path,
+    /,
+) -> None:
     """Remove a path mapping by ID or local path.
 
     Args:
@@ -1421,6 +1426,210 @@ def config_list(
         )
 
     console.print(table)
+
+
+# =============================================================================
+# Doctor command
+# =============================================================================
+
+
+def _check_command(cmd: str, args: list[str] | None = None) -> tuple[str, bool, str]:
+    """Check if a command exists and optionally runs.
+
+    Returns:
+        Tuple of (command_name, success, details)
+    """
+    path = shutil.which(cmd)
+    if path is None:
+        return cmd, False, "not found in PATH"
+
+    if args:
+        try:
+            result = subprocess.run(
+                [cmd] + args,
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            if result.returncode == 0:
+                return cmd, True, f"{path} ({result.stdout.strip()[:30]})"
+            return cmd, False, f"exited with code {result.returncode}"
+        except subprocess.TimeoutExpired:
+            return cmd, False, "timed out"
+        except Exception as e:
+            return cmd, False, str(e)
+
+    return cmd, True, path
+
+
+@app.command
+def doctor(*, verbose: bool = False) -> None:
+    """Run health checks on pda configuration and environment.
+
+    Checks the following:
+      - Required commands are available (docker, git, jj, python)
+      - Docker daemon is accessible
+      - Required configuration is set (docker_image)
+      - Image schema is stored for the configured image
+      - Path mappings are valid
+
+    Args:
+        --verbose: Show detailed output for all checks
+    """
+    console.print("[bold]Running pda health checks...[/]")
+    console.print()
+
+    all_checks_passed = True
+    check_results: list[tuple[str, bool, str]] = []
+
+    # Run command checks in parallel
+    commands_to_check: list[tuple[str, list[str] | None]] = [
+        ("docker", ["--version"]),
+        ("git", ["--version"]),
+        ("jj", ["--version"]),
+        ("python", ["--version"]),
+        ("bash", ["--version"]),
+    ]
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=5) as executor:
+        futures = [executor.submit(_check_command, cmd, args) for cmd, args in commands_to_check]
+        for future in concurrent.futures.as_completed(futures):
+            name, ok, details = future.result()
+            check_results.append((f"Command: {name}", ok, details))
+
+    # Check Docker connectivity
+    docker_ok = False
+    docker_details = ""
+    try:
+        client = _get_docker_client()
+        version = client.version()
+        docker_ok = True
+        server_version = version.get("Version", "unknown")
+        api_version = version.get("ApiVersion", "unknown")
+        docker_details = f"Server {server_version}, API {api_version}"
+    except Exception as e:
+        docker_details = str(e)
+    check_results.append(("Docker connection", docker_ok, docker_details))
+
+    # Check configuration
+    db = ConfigDB()
+
+    # Get project path if in a repo
+    project_path: Path | None = None
+    try:
+        _, project_path = _get_repo_info()
+    except SystemExit:
+        pass
+
+    # Check docker_image is configured
+    image = db.get_docker_image(project_path, default="")
+    if image:
+        check_results.append(("Config: docker_image", True, image))
+    else:
+        check_results.append(("Config: docker_image", False, "not configured"))
+        all_checks_passed = False
+
+    # Only check image availability if we have an image configured
+    if image and docker_ok:
+        try:
+            client = _get_docker_client()
+            client.images.get(image)
+            check_results.append((f"Docker image: {image}", True, "available locally"))
+        except NotFound:
+            check_results.append((f"Docker image: {image}", False, "not found locally - run 'docker pull'"))
+            all_checks_passed = False
+        except Exception as e:
+            check_results.append((f"Docker image: {image}", False, str(e)))
+            all_checks_passed = False
+
+        # Check image schema
+        schema = db.get_image_schema_by_name(image)
+        if schema:
+            check_results.append(("Image schema", True, f"stored for {image}"))
+        else:
+            check_results.append(("Image schema", False, f"not stored - run 'pda config import-image-schema {image}'"))
+            all_checks_passed = False
+
+    # Check repository state if in a repo
+    if project_path:
+        # Check git repo
+        git_ok = (project_path / ".git").exists()
+        check_results.append(("Git repository", git_ok, str(project_path) if git_ok else "not a git repo"))
+        if not git_ok:
+            all_checks_passed = False
+
+        # Check jj colocation
+        jj_ok = (project_path / ".jj").exists()
+        check_results.append(("JJ colocation", jj_ok, "colocated" if jj_ok else "not colocated"))
+        if not jj_ok:
+            all_checks_passed = False
+
+        # Check path mappings
+        path_mappings = db.get_paths_for_project(project_path)
+        if path_mappings:
+            check_results.append(("Path mappings", True, f"{len(path_mappings)} configured"))
+            # Check for required mappings
+            pi_agent_dir_mapped = _path_is_mapped(path_mappings, "/home/pi/.config/pi/agent")
+            auth_mapped = _path_is_mapped(path_mappings, "/home/pi/.config/pi/agent/auth.json")
+            sessions_mapped = _path_is_mapped(path_mappings, "/home/pi/.config/pi/agent/sessions")
+            required_ok = pi_agent_dir_mapped or (auth_mapped and sessions_mapped)
+            required_details = []
+            if pi_agent_dir_mapped:
+                required_details.append("full config dir mapped")
+            else:
+                if auth_mapped:
+                    required_details.append("auth.json mapped")
+                else:
+                    required_details.append("auth.json NOT mapped")
+                if sessions_mapped:
+                    required_details.append("sessions mapped")
+                else:
+                    required_details.append("sessions NOT mapped")
+
+            check_results.append(("Required paths", required_ok, ", ".join(required_details)))
+            if not required_ok:
+                all_checks_passed = False
+        else:
+            check_results.append(("Path mappings", False, "none configured"))
+            check_results.append(("Required paths", False, "pi agent paths not mapped"))
+            all_checks_passed = False
+
+    # Check pi agent config directory exists on host
+    host_config_path = _get_host_agent_config_path()
+    if host_config_path:
+        check_results.append(("Host config dir", True, str(host_config_path)))
+        # Check for auth.json
+        auth_path = host_config_path / "auth.json"
+        if auth_path.exists():
+            check_results.append(("Host auth.json", True, "exists"))
+        else:
+            check_results.append(("Host auth.json", False, "not found - API keys may not be available"))
+    else:
+        check_results.append(("Host config dir", False, "~/.config/pi/agent not found"))
+
+    # Display results
+    status_table = Table(width=None, pad_edge=False, show_header=False)
+    status_table.add_column("Check", overflow="ignore")
+    status_table.add_column("Status", overflow="ignore")
+    status_table.add_column("Details", overflow="ignore")
+
+    for name, ok, details in check_results:
+        if ok:
+            status_icon = "[green]✓[/]"
+        else:
+            status_icon = "[red]✗[/]"
+            all_checks_passed = False
+        if verbose or not ok:
+            status_table.add_row(name, status_icon, details)
+
+    console.print(status_table)
+
+    console.print()
+    if all_checks_passed:
+        console.print("[green]All checks passed![/]")
+    else:
+        console.print("[red]Some checks failed.[/] Run with --verbose for details.")
+        sys.exit(1)
 
 
 # Register the config subcommand
