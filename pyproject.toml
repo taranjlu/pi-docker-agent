@@ -25,6 +25,7 @@ packages = ["src/pi_docker_agent"]
 [dependency-groups]
 dev = [
     "pytest>=8.3.5",
+    "pytest-cov>=6.0.0",
     "pytest-randomly>=3.16.0",
     "pytest-spec>=4.0.0",
     "pytest-sugar>=1.0.0",
@@ -46,6 +47,8 @@ addopts = [
     "--spec",
     "--timeout=10",
     "--strict-markers",
+    "--cov=pi_docker_agent",
+    "--cov-report=term-missing",
     "-ra",
     "-v",
 ]
