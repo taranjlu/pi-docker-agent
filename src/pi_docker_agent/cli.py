@@ -23,7 +23,7 @@ app = cyclopts.App(
     name="pda",
     help="Pi Docker Agent - Manage pi-coding-agent containers",
 )
-console = Console()
+console = Console(width=9999)
 
 # Container configuration
 CONTAINER_PREFIX = "pda-"
@@ -1119,15 +1119,13 @@ def config_list_image_schemas() -> None:
         console.print("[dim]Use 'pda config import-image-schema <image>' to import[/]")
         return
     
-    table = Table()
-    table.add_column("Image Name", overflow="fold")
-    table.add_column("Image ID", overflow="fold")
-    table.add_column("Schema Version", justify="center")
+    table = Table(width=None, pad_edge=False)
+    table.add_column("Image Name", overflow="ignore")
+    table.add_column("Image ID", overflow="ignore")
+    table.add_column("Schema Version", justify="center", overflow="ignore")
     
     for image_id, image_name, version in schemas:
-        # Truncate image ID for display
-        short_id = image_id[:19] + "..." if len(image_id) > 19 else image_id
-        table.add_row(image_name, short_id, f"v{version}")
+        table.add_row(image_name, image_id, f"v{version}")
     
     console.print(table)
 
@@ -1205,12 +1203,12 @@ def config_list_keys() -> None:
         console.print("[dim]No configuration keys defined[/]")
         return
     
-    table = Table()
-    table.add_column("Key", overflow="fold")
-    table.add_column("Value", overflow="fold")
-    table.add_column("Scope", justify="center")
-    table.add_column("Default", overflow="fold")
-    table.add_column("Description", overflow="fold")
+    table = Table(width=None, pad_edge=False)
+    table.add_column("Key", overflow="ignore")
+    table.add_column("Value", overflow="ignore")
+    table.add_column("Scope", justify="center", overflow="ignore")
+    table.add_column("Default", overflow="ignore")
+    table.add_column("Description", overflow="ignore")
     
     for key_name in CURRENT_CONFIG_SCHEMA.get_valid_keys():
         key_def = CURRENT_CONFIG_SCHEMA.get_key(key_name)
@@ -1323,11 +1321,11 @@ def config_list(
     if settings_data:
         from pi_docker_agent.config import CURRENT_CONFIG_SCHEMA
         
-        settings_table = Table()
-        settings_table.add_column("Key", overflow="fold")
-        settings_table.add_column("Value", overflow="fold")
-        settings_table.add_column("Scope", justify="center")
-        settings_table.add_column("Description", overflow="fold")
+        settings_table = Table(width=None, pad_edge=False)
+        settings_table.add_column("Key", overflow="ignore")
+        settings_table.add_column("Value", overflow="ignore")
+        settings_table.add_column("Scope", justify="center", overflow="ignore")
+        settings_table.add_column("Description", overflow="ignore")
         
         for key, value, scope in settings_data:
             # Get description from schema
@@ -1366,12 +1364,12 @@ def config_list(
     global_mappings = db.list_paths(scope="global")
     project_mappings = db.list_paths(scope="project", project_path=project_path) if project_path else []
     
-    table = Table()
-    table.add_column("ID", justify="right")
-    table.add_column("Local Path", overflow="fold")
-    table.add_column("Container Path", overflow="fold")
-    table.add_column("Mode", justify="center")
-    table.add_column("Scope", justify="center")
+    table = Table(width=None, pad_edge=False)
+    table.add_column("ID", justify="right", overflow="ignore")
+    table.add_column("Local Path", overflow="ignore")
+    table.add_column("Container Path", overflow="ignore")
+    table.add_column("Mode", justify="center", overflow="ignore")
+    table.add_column("Scope", justify="center", overflow="ignore")
 
     for m in mappings:
         # Determine override status
