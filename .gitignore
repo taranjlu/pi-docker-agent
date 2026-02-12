@@ -22,3 +22,8 @@ docker/workspace/
 docker/config/pi/agent/auth.json
 docker/config/pi/agent/sessions/
 docker/config/pi/agent/settings.json
+
+# Coverage
+.coverage
+htmlcov/
+.coverage.*

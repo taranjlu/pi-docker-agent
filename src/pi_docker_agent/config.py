@@ -221,6 +221,14 @@ class ConfigDB:
             self._conn.close()
             self._conn = None
 
+    def __del__(self):
+        """Destructor to ensure connection is closed on garbage collection."""
+        try:
+            self.close()
+        except AttributeError:
+            # Object may not be fully initialized
+            pass
+
     def _connect(self) -> sqlite3.Connection:
         """Get or create a database connection."""
         if self._conn is None:
