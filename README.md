@@ -80,20 +80,34 @@ pda config set workspace_suffix ai
 
 ### Workspace Creation
 
-When running `pda shell` or `pda run` from the default workspace or when there's only one workspace, pda will prompt to create the agent workspace:
+When the agent workspace doesn't exist and you're in the default workspace (or there's only one workspace), pda will prompt to create it:
 
 ```bash
 $ pda shell
-Not in agent workspace: Current workspace is 'default', expected 'myrepo_agent'
+Agent workspace not found: myrepo_agent
 
 Create the agent workspace now?
 Create workspace? [Y/n]: y
 Workspace 'myrepo_agent' created
-Please change to the new workspace and run the command again
-  cd /path/to/repo/workspaces/myrepo_agent
 ```
 
-To bypass this check (use with caution):
+### Using from Any Workspace
+
+You can run `pda shell` or `pda run` from any workspace within the repository. If the agent workspace exists, pda will connect to that workspace's container even if you're currently in a different workspace:
+
+```bash
+$ cd /path/to/repo                    # in default workspace
+$ pda shell                           # connects to myrepo_agent container
+Warning: Connecting to 'myrepo_agent' from 'default'
+...
+
+$ cd /path/to/repo/workspaces/other   # in another workspace  
+$ pda shell                           # still connects to myrepo_agent container
+Warning: Connecting to 'myrepo_agent' from 'other'
+...
+```
+
+To use the current workspace regardless of the expected agent workspace:
 
 ```bash
 pda shell --skip-workspace-check

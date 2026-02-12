@@ -294,6 +294,9 @@ class TestRunCommand:
         # Mock subprocess.run to return success
         mock_run.return_value = MagicMock(returncode=0)
         
+        # Create expected workspace directory
+        (tmp_path / "workspaces" / "test_repo_agent").mkdir(parents=True)
+        
         db_path = tmp_path / "test.db"
         cli_module._reset_config_db()
         cli_module._DEBUG_DB_PATH = db_path
@@ -360,6 +363,9 @@ class TestRunCommand:
         
         # Mock subprocess.run to return failure
         mock_run.return_value = MagicMock(returncode=1)
+        
+        # Create expected workspace directory
+        (tmp_path / "workspaces" / "test_repo_agent").mkdir(parents=True)
         
         db_path = tmp_path / "test.db"
         cli_module._reset_config_db()

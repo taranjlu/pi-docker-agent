@@ -483,6 +483,73 @@ def _create_agent_workspace(expected_name: str, repo_root: Path) -> bool:
         return False
 
 
+def _resolve_workspace(
+    repo_name: str,
+    repo_root: Path,
+    current_workspace: str,
+    db: ConfigDB,
+    skip_workspace_check: bool,
+) -> tuple[str, Path]:
+    """Resolve which workspace to use, handling creation and warnings.
+    
+    Returns:
+        Tuple of (workspace_name, workspace_root_path)
+    """
+    expected_workspace = _get_expected_workspace_name(repo_name, db)
+    expected_path = repo_root / "workspaces" / expected_workspace
+    
+    if skip_workspace_check:
+        # Use current workspace, just warn if not expected
+        if current_workspace != expected_workspace:
+            console.print(f"[yellow]Warning:[/] Using current workspace '{current_workspace}' (expected '{expected_workspace}')")
+        # Determine workspace root from current location
+        if current_workspace == "default":
+            workspace_root = repo_root
+        else:
+            workspace_root = repo_root / "workspaces" / current_workspace
+        return current_workspace, workspace_root
+    
+    # Check if expected workspace exists
+    if expected_path.exists():
+        # Use expected workspace
+        if current_workspace != expected_workspace:
+            console.print(f"[yellow]Warning:[/] Connecting to '{expected_workspace}' from '{current_workspace}'")
+        return expected_workspace, expected_path
+    
+    # Expected workspace doesn't exist
+    if current_workspace == expected_workspace:
+        # We're already in the expected workspace name but dir doesn't exist
+        # This shouldn't happen, but handle it
+        console.print(f"[red]Error:[/] Workspace directory not found: {expected_path}")
+        sys.exit(1)
+    
+    # We're not in expected workspace and it doesn't exist
+    if _is_default_or_single_workspace():
+        # Prompt to create
+        console.print(f"[yellow]Agent workspace not found:[/] {expected_workspace}")
+        console.print()
+        console.print("[dim]Create the agent workspace now?[/]")
+        response = input("Create workspace? [Y/n]: ").strip().lower()
+        if response in ("", "y", "yes"):
+            if _create_agent_workspace(expected_workspace, repo_root):
+                console.print(f"[green]Workspace '{expected_workspace}' created[/]")
+                return expected_workspace, expected_path
+            else:
+                sys.exit(1)
+        else:
+            console.print("[yellow]Aborted[/]")
+            sys.exit(1)
+    else:
+        # In a non-default workspace that isn't the expected one
+        console.print(f"[red]Error:[/] Agent workspace '{expected_workspace}' not found")
+        console.print(f"[dim]Current workspace:[/] {current_workspace}")
+        console.print()
+        console.print("[dim]Create it with:[/]")
+        console.print(f"  mkdir -p {expected_path}")
+        console.print(f"  jj workspace add {expected_path}")
+        sys.exit(1)
+
+
 def _get_container_name(workspace_name: str) -> str:
     """Generate container name from workspace name."""
     return f"{CONTAINER_PREFIX}{workspace_name}"
@@ -773,7 +840,7 @@ def shell(
     """Open an interactive shell in the pi-coding-agent container.
     
     Args:
-        skip_workspace_check: Skip workspace creation prompt (use with caution)
+        skip_workspace_check: Use current workspace even if not the expected agent workspace
     """
     # Get repo info
     repo_name, repo_root = _get_repo_info()
@@ -781,38 +848,18 @@ def shell(
     console.print(f"[dim]Root:[/] {repo_root}")
 
     db = _get_config_db()
-    expected_workspace = _get_expected_workspace_name(repo_name, db)
 
     # Check workspace name
-    workspace_name = _get_workspace_name()
+    current_workspace = _get_workspace_name()
 
-    if workspace_name is None:
+    if current_workspace is None:
         console.print("[red]Error:[/] Not in a jj workspace")
-        console.print(f"[dim]Expected workspace name: {expected_workspace}[/]")
         sys.exit(1)
 
-    # Handle default/single workspace case
-    if workspace_name != expected_workspace and _is_default_or_single_workspace():
-        if skip_workspace_check:
-            console.print(f"[yellow]Warning:[/] Bypassing workspace creation (using '{workspace_name}')")
-        else:
-            console.print(f"[yellow]Not in agent workspace:[/] Current workspace is '{workspace_name}', expected '{expected_workspace}'")
-            console.print()
-            console.print("[dim]Create the agent workspace now?[/]")
-            response = input("Create workspace? [Y/n]: ").strip().lower()
-            if response in ("", "y", "yes"):
-                if _create_agent_workspace(expected_workspace, repo_root):
-                    console.print(f"[green]Workspace '{expected_workspace}' created[/]")
-                    console.print(f"[dim]Please change to the new workspace and run the command again[/]")
-                    console.print(f"  cd {repo_root / 'workspaces' / expected_workspace}")
-                    sys.exit(0)
-                else:
-                    sys.exit(1)
-            else:
-                console.print("[yellow]Aborted[/]")
-                sys.exit(1)
-    elif workspace_name != expected_workspace:
-        console.print(f"[yellow]Warning:[/] Workspace is '{workspace_name}', expected '{expected_workspace}'")
+    # Resolve which workspace to use
+    workspace_name, workspace_root = _resolve_workspace(
+        repo_name, repo_root, current_workspace, db, skip_workspace_check
+    )
 
     # Ensure container is running
     container_name = _ensure_container_running(repo_root, workspace_name)
@@ -845,7 +892,7 @@ def run(
     
     Args:
         command: Command and arguments to execute inside the container
-        skip_workspace_check: Skip workspace creation prompt (use with caution)
+        skip_workspace_check: Use current workspace even if not the expected agent workspace
     """
     # Get repo info
     repo_name, repo_root = _get_repo_info()
@@ -853,38 +900,18 @@ def run(
     console.print(f"[dim]Root:[/] {repo_root}")
 
     db = _get_config_db()
-    expected_workspace = _get_expected_workspace_name(repo_name, db)
 
     # Check workspace name
-    workspace_name = _get_workspace_name()
+    current_workspace = _get_workspace_name()
 
-    if workspace_name is None:
+    if current_workspace is None:
         console.print("[red]Error:[/] Not in a jj workspace")
-        console.print(f"[dim]Expected workspace name: {expected_workspace}[/]")
         sys.exit(1)
 
-    # Handle default/single workspace case
-    if workspace_name != expected_workspace and _is_default_or_single_workspace():
-        if skip_workspace_check:
-            console.print(f"[yellow]Warning:[/] Bypassing workspace creation (using '{workspace_name}')")
-        else:
-            console.print(f"[yellow]Not in agent workspace:[/] Current workspace is '{workspace_name}', expected '{expected_workspace}'")
-            console.print()
-            console.print("[dim]Create the agent workspace now?[/]")
-            response = input("Create workspace? [Y/n]: ").strip().lower()
-            if response in ("", "y", "yes"):
-                if _create_agent_workspace(expected_workspace, repo_root):
-                    console.print(f"[green]Workspace '{expected_workspace}' created[/]")
-                    console.print(f"[dim]Please change to the new workspace and run the command again[/]")
-                    console.print(f"  cd {repo_root / 'workspaces' / expected_workspace}")
-                    sys.exit(0)
-                else:
-                    sys.exit(1)
-            else:
-                console.print("[yellow]Aborted[/]")
-                sys.exit(1)
-    elif workspace_name != expected_workspace:
-        console.print(f"[yellow]Warning:[/] Workspace is '{workspace_name}', expected '{expected_workspace}'")
+    # Resolve which workspace to use
+    workspace_name, workspace_root = _resolve_workspace(
+        repo_name, repo_root, current_workspace, db, skip_workspace_check
+    )
 
     # Ensure container is running
     container_name = _ensure_container_running(repo_root, workspace_name)
