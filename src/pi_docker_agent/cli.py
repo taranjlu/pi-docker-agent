@@ -417,6 +417,72 @@ def _get_workspace_name() -> str | None:
         return None
 
 
+def _get_expected_workspace_name(repo_name: str, db: ConfigDB) -> str:
+    """Get the expected workspace name using the configured suffix.
+    
+    Args:
+        repo_name: Name of the repository
+        db: ConfigDB instance
+        
+    Returns:
+        Expected workspace name in format {repo_name}_{suffix}
+    """
+    suffix = db.get_setting("workspace_suffix") or "agent"
+    return f"{repo_name}_{suffix}"
+
+
+def _is_default_or_single_workspace() -> bool:
+    """Check if we're in the default workspace or there's only one workspace.
+    
+    Returns:
+        True if current workspace is 'default' or there's only one workspace
+    """
+    current = _get_workspace_name()
+    if current == "default":
+        return True
+    
+    # Check if there are multiple workspaces
+    try:
+        result = subprocess.run(
+            ["jj", "workspace", "list"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        workspaces = [line.strip() for line in result.stdout.strip().split("\n") if line.strip()]
+        return len(workspaces) <= 1
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        return True  # Can't determine, assume default case
+
+
+def _create_agent_workspace(expected_name: str, repo_root: Path) -> bool:
+    """Create the agent workspace using jj workspace add.
+    
+    Args:
+        expected_name: Name for the new workspace
+        repo_root: Repository root path
+        
+    Returns:
+        True if workspace was created successfully
+    """
+    try:
+        # Create the workspace directory
+        workspace_dir = repo_root / "workspaces" / expected_name
+        workspace_dir.mkdir(parents=True, exist_ok=True)
+        
+        # Create the jj workspace
+        result = subprocess.run(
+            ["jj", "workspace", "add", str(workspace_dir)],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return True
+    except subprocess.CalledProcessError as e:
+        console.print(f"[red]Error creating workspace:[/] {e.stderr}")
+        return False
+
+
 def _get_container_name(workspace_name: str) -> str:
     """Generate container name from workspace name."""
     return f"{CONTAINER_PREFIX}{workspace_name}"
@@ -700,23 +766,52 @@ def _ensure_container_running(
 
 
 @app.command
-def shell() -> None:
-    """Open an interactive shell in the pi-coding-agent container."""
+def shell(
+    *,
+    skip_workspace_check: Annotated[bool, Parameter(name="--skip-workspace-check")] = False,
+) -> None:
+    """Open an interactive shell in the pi-coding-agent container.
+    
+    Args:
+        skip_workspace_check: Skip workspace creation prompt (use with caution)
+    """
     # Get repo info
     repo_name, repo_root = _get_repo_info()
     console.print(f"[dim]Repository:[/] {repo_name}")
     console.print(f"[dim]Root:[/] {repo_root}")
 
+    db = _get_config_db()
+    expected_workspace = _get_expected_workspace_name(repo_name, db)
+
     # Check workspace name
     workspace_name = _get_workspace_name()
-    expected_workspace = f"{repo_name}_agent"
 
     if workspace_name is None:
         console.print("[red]Error:[/] Not in a jj workspace")
         console.print(f"[dim]Expected workspace name: {expected_workspace}[/]")
         sys.exit(1)
 
-    if workspace_name != expected_workspace:
+    # Handle default/single workspace case
+    if workspace_name != expected_workspace and _is_default_or_single_workspace():
+        if skip_workspace_check:
+            console.print(f"[yellow]Warning:[/] Bypassing workspace creation (using '{workspace_name}')")
+        else:
+            console.print(f"[yellow]Not in agent workspace:[/] Current workspace is '{workspace_name}', expected '{expected_workspace}'")
+            console.print()
+            console.print("[dim]Create the agent workspace now?[/]")
+            response = input("Create workspace? [Y/n]: ").strip().lower()
+            if response in ("", "y", "yes"):
+                if _create_agent_workspace(expected_workspace, repo_root):
+                    console.print(f"[green]Workspace '{expected_workspace}' created[/]")
+                    console.print(f"[dim]Please change to the new workspace and run the command again[/]")
+                    console.print(f"  cd {repo_root / 'workspaces' / expected_workspace}")
+                    sys.exit(0)
+                else:
+                    sys.exit(1)
+            else:
+                console.print("[yellow]Aborted[/]")
+                sys.exit(1)
+    elif workspace_name != expected_workspace:
         console.print(f"[yellow]Warning:[/] Workspace is '{workspace_name}', expected '{expected_workspace}'")
 
     # Ensure container is running
@@ -741,6 +836,8 @@ def shell() -> None:
 @app.command
 def run(
     command: Annotated[list[str], Parameter(name="--")],
+    *,
+    skip_workspace_check: Annotated[bool, Parameter(name="--skip-workspace-check")] = False,
 ) -> None:
     """Run a command in the pi-coding-agent container and exit.
     
@@ -748,22 +845,45 @@ def run(
     
     Args:
         command: Command and arguments to execute inside the container
+        skip_workspace_check: Skip workspace creation prompt (use with caution)
     """
     # Get repo info
     repo_name, repo_root = _get_repo_info()
     console.print(f"[dim]Repository:[/] {repo_name}")
     console.print(f"[dim]Root:[/] {repo_root}")
 
+    db = _get_config_db()
+    expected_workspace = _get_expected_workspace_name(repo_name, db)
+
     # Check workspace name
     workspace_name = _get_workspace_name()
-    expected_workspace = f"{repo_name}_agent"
 
     if workspace_name is None:
         console.print("[red]Error:[/] Not in a jj workspace")
         console.print(f"[dim]Expected workspace name: {expected_workspace}[/]")
         sys.exit(1)
 
-    if workspace_name != expected_workspace:
+    # Handle default/single workspace case
+    if workspace_name != expected_workspace and _is_default_or_single_workspace():
+        if skip_workspace_check:
+            console.print(f"[yellow]Warning:[/] Bypassing workspace creation (using '{workspace_name}')")
+        else:
+            console.print(f"[yellow]Not in agent workspace:[/] Current workspace is '{workspace_name}', expected '{expected_workspace}'")
+            console.print()
+            console.print("[dim]Create the agent workspace now?[/]")
+            response = input("Create workspace? [Y/n]: ").strip().lower()
+            if response in ("", "y", "yes"):
+                if _create_agent_workspace(expected_workspace, repo_root):
+                    console.print(f"[green]Workspace '{expected_workspace}' created[/]")
+                    console.print(f"[dim]Please change to the new workspace and run the command again[/]")
+                    console.print(f"  cd {repo_root / 'workspaces' / expected_workspace}")
+                    sys.exit(0)
+                else:
+                    sys.exit(1)
+            else:
+                console.print("[yellow]Aborted[/]")
+                sys.exit(1)
+    elif workspace_name != expected_workspace:
         console.print(f"[yellow]Warning:[/] Workspace is '{workspace_name}', expected '{expected_workspace}'")
 
     # Ensure container is running
@@ -1699,6 +1819,24 @@ def doctor(*, verbose: bool = False) -> None:
         jj_ok = (project_path / ".jj").exists()
         check_results.append(("JJ colocation", jj_ok, "colocated" if jj_ok else "not colocated"))
         if not jj_ok:
+            all_checks_passed = False
+
+        # Check agent workspace exists
+        workspace_name = _get_workspace_name()
+        if workspace_name:
+            repo_name = project_path.name
+            expected_workspace = _get_expected_workspace_name(repo_name, db)
+            if workspace_name == expected_workspace:
+                check_results.append(("Agent workspace", True, f"{workspace_name}"))
+            else:
+                workspace_path = project_path / "workspaces" / expected_workspace
+                if workspace_path.exists():
+                    check_results.append(("Agent workspace", False, f"exists but not active (run 'cd {workspace_path}')"))
+                else:
+                    check_results.append(("Agent workspace", False, f"missing - expected {expected_workspace}"))
+                all_checks_passed = False
+        else:
+            check_results.append(("Agent workspace", False, "not in a jj workspace"))
             all_checks_passed = False
 
         # Check path mappings

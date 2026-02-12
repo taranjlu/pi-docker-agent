@@ -79,6 +79,13 @@ CURRENT_CONFIG_SCHEMA = ConfigSchema(
             example="/bin/zsh",
             since_version="0.1.0",
         ),
+        "workspace_suffix": ConfigKey(
+            name="workspace_suffix",
+            description="Suffix to use for agent workspace names",
+            default_value="agent",
+            example="ai",
+            since_version="0.1.0",
+        ),
     }
 )
 
